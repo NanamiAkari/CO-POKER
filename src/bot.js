@@ -31,7 +31,7 @@ const BOT_STRATEGY = Object.freeze({
   rangeCandidatesThree: 128,
   rangeCandidatesJoker: 96,
   rangePriorBlend: 0.15,
-  rangeSigma: 1.5,
+  rangeSigma: 0.75,
   fieldSamples: 480,
   jokerSamples: 240,
   defenderSamples: 240,
@@ -319,17 +319,10 @@ function chooseTargetCoin(game, bot) {
 }
 
 function contestProbability(strength, takenCoin, backupCoin, count) {
-  if (![takenCoin, backupCoin].every(Number.isInteger) || !Number.isInteger(count) || count <= 1) return 0;
-  // A coin is a rank guess, so compare both choices with this bot's own
-  // target rank. The old implementation assumed a smaller numbered coin was
-  // always the better fallback. That made a weak bot abandon coin N when a
-  // player stole it and coin 1 was the only free coin, even though both may
-  // have been competing for coin N.
-  const target = targetCoinFromStrength(strength, count);
-  const takenDistance = Math.abs(takenCoin - target);
-  const backupDistance = Math.abs(backupCoin - target);
-  if (!(takenDistance < backupDistance)) return 0;
-  return clamp((backupDistance - takenDistance) / (backupDistance + 1), 0, 1);
+  const taken = coinStrength(takenCoin, count);
+  const backup = coinStrength(backupCoin, count);
+  if (!(taken > backup)) return 0;
+  return clamp((clamp(strength, 0, 1) - backup) / (taken - backup), 0, 1);
 }
 
 function grabRetryProbability(failures, strategy = BOT_STRATEGY) {
@@ -675,13 +668,10 @@ class BotBrain {
     this.roundStartedAt = this.roundStartedAt || now;
     if (game.phase === 'ROUND_1_COINS') {
       this.mode = 'round1';
-      // Use the bot's percentile in the actual remaining field distribution.
-      // A linear absolute-strength mapping underestimates premium hands in a
-      // large room and overestimates middling hands in a small one.
-      const distribution = this.getDistribution(game, bot, []);
-      const own = this.getOwnSnapshot(game, bot, []);
-      this.round1Strength = percentileOf(distribution, own);
-      this.target = targetCoinFromStrength(this.round1Strength, game.players.length);
+      // Use the calibrated absolute opening strength here. Later rounds use
+      // the observed field percentile once public cards provide evidence.
+      this.round1Strength = estimateStrength(game, bot);
+      this.target = chooseTargetCoin(game, bot);
       this.preferredCoin = this.target;
       this.fieldBefore = this.round1Strength;
       this.fieldAfter = this.round1Strength;
@@ -811,7 +801,7 @@ class BotBrain {
     const retreatProbability = this.defenderRetreatProbability(game, bot, holder.id, theft.coin);
     const victimEquity = this.fieldScore(game, bot, game.communityCards);
     const hardDefend = victimEquity >= this.strategy.hardDefendEquity
-      || retreatProbability <= this.strategy.hardDefendThreat;
+      && retreatProbability <= this.strategy.hardDefendThreat;
     if (hardDefend) {
       this.target = theft.coin;
       return;

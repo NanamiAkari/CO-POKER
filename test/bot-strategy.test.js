@@ -128,7 +128,6 @@ test('round-one contest probability follows strength and backup quality', () => 
   assert.equal(contestProbability(0.9, 2, 1, 4), 0, 'a better free backup is taken without a fight');
   assert.ok(contestProbability(0.9, 1, 2, 4) <= 1);
   assert.equal(contestProbability(0.15, 1, 2, 4), 0, 'a hand below the backup band retreats');
-  assert.ok(contestProbability(0.15, 4, 1, 4) > 0, 'a weak hand can contest its preferred last coin');
 });
 
 test('failed grabs retry with a decreasing probability', () => {

@@ -43,8 +43,8 @@
     const roomSettings=reactive({handCardCount:2,handUsageRule:'any',historyVisibility:'all',spectatorSlots:2,includeJokers:false,seriesLength:3});
     const seriesLengthPreset=ref(SERIES_PRESETS.includes(roomSettings.seriesLength)?roomSettings.seriesLength:'custom');
     const customSeriesLength=ref(SERIES_PRESETS.includes(roomSettings.seriesLength)?6:roomSettings.seriesLength);
-    const pendingCoins=ref(new Set());
-    let socket=null, socketSerial=0, queue=Promise.resolve(), generation=0, noticeTimer, pendingTimer, pendingCommand=null, audioContext, coinTimers=new Map();
+    const pendingCoins=ref(new Set()), animatingCoins=ref(new Set());
+    let socket=null, socketSerial=0, queue=Promise.resolve(), generation=0, noticeTimer, pendingTimer, pendingCommand=null, audioContext, coinTimers=new Map(), coinFlights=new Map();
     let lastResultKey='', activeFlights=new Set(), focusBeforePanel=null, detailCloseTimer;
     let receivedResultKey='', liveSkipState=null;
     const retiredResultKeys=new Set();
@@ -347,7 +347,7 @@
     const live=epoch=>epoch===generation && inRoom.value;
     function notify(text,error=false){clearTimeout(noticeTimer);notice.value=text;noticeError.value=error;noticeTimer=setTimeout(()=>notice.value='',5000);}
     function unlock(){pending.value=false;pendingCommand=null;clearTimeout(pendingTimer);}
-    function coinLocked(coin){return pendingCoins.value.has(Number(coin));}
+    function coinLocked(coin){const number=Number(coin);return pendingCoins.value.has(number)||animatingCoins.value.has(number);}
     function lockCoin(coin){
       const next=new Set(pendingCoins.value);
       next.add(Number(coin));
@@ -365,6 +365,8 @@
       coinTimers.clear();
       pendingCoins.value=new Set();
     }
+    function lockAnimatingCoin(coin){const next=new Set(animatingCoins.value);next.add(Number(coin));animatingCoins.value=next;}
+    function unlockAnimatingCoin(coin){const next=new Set(animatingCoins.value);next.delete(Number(coin));animatingCoins.value=next;}
     function syncRoomSettingsFromState(){
       const options=state.options||{};
       Object.assign(roomSettings,{
@@ -533,7 +535,7 @@
       closeSeatActions();
       hideHonorTip();
       completedComparisonCount.value=0;closeComparisonDetail();
-      generation++;activeFlights.forEach(el=>el.remove());activeFlights.clear();unlock();clearPendingCoins();busy.value=false;inRoom.value=false;panel.value=null;presentation.value='idle';lastResultKey='';queue=Promise.resolve();Object.assign(state,freshState());roomId.value='';
+      generation++;activeFlights.forEach(el=>el.remove());activeFlights.clear();coinFlights.clear();animatingCoins.value=new Set();unlock();clearPendingCoins();busy.value=false;inRoom.value=false;panel.value=null;presentation.value='idle';lastResultKey='';queue=Promise.resolve();Object.assign(state,freshState());roomId.value='';
       receivedResultKey='';liveSkipState=null;retiredResultKeys.clear();for(const finish of [...comparisonWaiters])finish();
       if(socket){socket.onclose=null;socket.close();socket=null;}connected.value=false;
       if(text)notify(text);
@@ -613,17 +615,22 @@
       }
       await Promise.all(animations);
     }
-    // Normal coin moves are serialized: the next snapshot is not presented
-    // until this coin has landed. Otherwise a steal could start while the
-    // same-rank coin is still in the air, briefly showing two identical coins.
     function startCoinFlight(coin,from,epoch){
       if(!from||prefs.reducedMotion)return Promise.resolve();
-      return nextTick().then(()=>{
+      const number=Number(coin),previous=coinFlights.get(number)||Promise.resolve();
+      lockAnimatingCoin(number);
+      const flight=previous.catch(()=>{}).then(()=>nextTick()).then(()=>{
         if(!live(epoch))return;
         const element=findCoinElement(coin);
         if(!element)return;
         return flyCoin(coin,from,element.getBoundingClientRect(),element,epoch);
       }).catch(()=>{});
+      let settled;
+      settled=flight.finally(()=>{
+        if(coinFlights.get(number)===settled){coinFlights.delete(number);unlockAnimatingCoin(number);}
+      });
+      coinFlights.set(number,settled);
+      return settled;
     }
     async function present(msg,epoch){
       if(!live(epoch))return;
@@ -639,6 +646,7 @@
       if(tableBusy)busy.value=true;
       // The final coin must reach its player before a reset/reveal replaces the table.
       if(msg.coinAction&&stageChange&&COIN_PHASES.includes(oldPhase)){
+        if(coinFlights.size)await Promise.all([...coinFlights.values()]);
         const action=msg.coinAction;
         state.players=state.players.map(p=>({...p,currentCoin:p.id===action.toPlayerId?action.coin:p.currentCoin===action.coin?null:p.currentCoin}));
         await animateMoves(before,epoch);tone('coin');await sleep(timings().hold);if(!live(epoch))return;
@@ -657,7 +665,7 @@
         if(matchPointCue.value)playMatchPointCue();else stopMatchPointCues();
         await nextTick();tone('card');await sleep(prefs.reducedMotion?300:1600);
       }
-      else if(movingAction){tone('coin');await startCoinFlight(movingAction.coin,movingFrom,epoch);}
+      else if(movingAction){tone('coin');void startCoinFlight(movingAction.coin,movingFrom,epoch);}
       else if(stageChange&&!next.result&&COIN_PHASES.includes(next.phase)){tone('card');await sleep(prefs.reducedMotion?300:1450);}
       if(!live(epoch))return;
       if(next.result){
