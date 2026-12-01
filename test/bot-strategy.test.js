@@ -32,6 +32,22 @@ function effectFor(hole, board, previousCoin = 2, opponentHole = [C(14, 'c'), C(
   return brain;
 }
 
+function turnEffectFor(hole, flop, turn) {
+  const game = new GameRoom({ players: ['H', 'B', 'C', 'D'], botIds: ['B'], random: () => 0.3 });
+  game.phase = PHASES.ROUND_2_COINS;
+  game.communityCards = flop.slice();
+  const bot = game.players.find(player => player.id === 'B');
+  bot.holeCards = hole;
+  const brain = new BotBrain('B');
+  brain.observeState(game, bot, 0);
+  brain.prepareRound(game, bot, 0, () => 0.5);
+  game.phase = PHASES.ROUND_3_COINS;
+  game.communityCards = flop.concat(turn);
+  brain.observeState(game, bot, 1);
+  brain.prepareRound(game, bot, 1, () => 0.5);
+  return brain;
+}
+
 function roundOneRange(holder) {
   const players = ['H', 'B', 'C', 'D'];
   const game = new GameRoom({ players, botIds: ['B'], random: () => 0.3 });
@@ -62,6 +78,8 @@ test('two-card preflop strength stays compatible and three-card hands order sens
   assert.ok(preflopStrength([C(14, 's'), C(13, 'h')]) > preflopStrength([C(7, 's'), C(2, 'h')]));
   assert.ok(preflopStrength([C(14, 's'), C(14, 'h'), C(13, 'c')]) > preflopStrength([C(14, 's'), C(13, 'h'), C(12, 'c')]));
   assert.ok(preflopStrength([C(14, 's'), C(14, 'h'), C(13, 'c')]) > preflopStrength([C(14, 's'), C(10, 'h'), C(2, 'c')]));
+  assert.equal(targetCoinFromStrength(preflopStrength([C(13, 's'), C(13, 'h')]), 8), 1,
+    'top pocket pairs should target the first coin in a full room');
 });
 
 test('field distributions produce comparable percentiles', () => {
@@ -95,11 +113,22 @@ test('the reveal effect follows the field rank rather than absolute hand growth'
   assert.equal(bigHand.mode, 'climb');
 });
 
+test('a board-only pair is discounted when judging a relative improvement', () => {
+  const sharedPair = turnEffectFor(
+    [C(14, 'd'), C(13, 'd')],
+    [C(10, 's'), C(11, 'h'), C(8, 'c')],
+    [C(8, 's')]
+  );
+  assert.equal(sharedPair.mode, 'hold');
+  assert.equal(sharedPair.improved, false);
+});
+
 test('round-one contest probability follows strength and backup quality', () => {
   assert.ok(contestProbability(0.9, 1, 2, 4) > contestProbability(0.7, 1, 2, 4));
   assert.equal(contestProbability(0.9, 2, 1, 4), 0, 'a better free backup is taken without a fight');
   assert.ok(contestProbability(0.9, 1, 2, 4) <= 1);
   assert.equal(contestProbability(0.15, 1, 2, 4), 0, 'a hand below the backup band retreats');
+  assert.ok(contestProbability(0.15, 4, 1, 4) > 0, 'a weak hand can contest its preferred last coin');
 });
 
 test('failed grabs retry with a decreasing probability', () => {
@@ -174,6 +203,46 @@ test('defender retreat probability rises with a strong robber range', () => {
   const weak = brain.defenderRetreatProbability(game, victim, 'B', 1);
   assert.ok(strong > 0.7, `strong range should make the victim retreat often, got ${strong}`);
   assert.ok(weak < 0.2, `weak range should make the victim reclaim, got ${weak}`);
+});
+
+test('a made monster hand hard-defends against a tiny beat probability', () => {
+  const game = new GameRoom({ players: ['H', 'B', 'C'], botIds: ['B'], random: () => 0.3 });
+  game.phase = PHASES.ROUND_4_COINS;
+  game.communityCards = [C(14, 's'), C(14, 'h'), C(14, 'd'), C(13, 'c'), C(12, 'c')];
+  const bot = game.players.find(player => player.id === 'B');
+  bot.holeCards = [C(14, 'c'), C(2, 'h')];
+  const brain = new BotBrain('B');
+  brain.observeState(game, bot, 0);
+  brain.ensurePool(game, bot);
+  brain.pool = [[C(13, 's'), C(13, 'h')], [C(2, 's'), C(3, 'h')]];
+  brain.poolVersion += 1;
+  brain.candidateSnapshots.clear();
+  brain.weights.set('H', [0.99, 0.01]);
+  brain.weights.set('C', [0.5, 0.5]);
+  assert.ok(brain.defenderRetreatProbability(game, bot, 'H', 1) <= BOT_STRATEGY.hardDefendThreat);
+});
+
+test('a made monster hand contests a stolen coin instead of yielding to a front retreater', () => {
+  const game = new GameRoom({ players: ['H', 'B', 'C'], botIds: ['B'], random: () => 0.3 });
+  game.phase = PHASES.ROUND_4_COINS;
+  game.communityCards = [C(14, 's'), C(14, 'h'), C(14, 'd'), C(13, 'c'), C(12, 'c')];
+  const bot = game.players.find(player => player.id === 'B');
+  const holder = game.players.find(player => player.id === 'H');
+  bot.holeCards = [C(14, 'c'), C(2, 'h')];
+  holder.currentCoin = 2;
+  game.coinTable = new CoinTable(['H', 'B', 'C']);
+  game.coinTable.move(2, 'H');
+  const brain = new BotBrain('B');
+  brain.observeState(game, bot, 0);
+  brain.ensurePool(game, bot);
+  brain.weights.set('H', new Array(brain.pool.length).fill(1 / brain.pool.length));
+  brain.weights.set('C', new Array(brain.pool.length).fill(1 / brain.pool.length));
+  brain.mode = 'hold';
+  brain.planReady = true;
+  brain.lastFinalCoin.set('H', 1);
+  brain.pendingTheft = { coin: 2 };
+  brain.resolveTheft(game, bot, () => 0.99);
+  assert.equal(brain.target, 2, 'four of a kind should reclaim the stolen coin');
 });
 
 

@@ -349,6 +349,39 @@ test('a round-one bot robbed with only a smaller free coin moves upward', () => 
   driver.stop();
 });
 
+test('a round-one bot contests the last coin when another player wants the same fallback', () => {
+  const game = new GameRoom({ players: ['H', 'B', 'C', 'D'], botIds: ['B'], random: () => 0.2 });
+  game.phase = PHASES.ROUND_1_COINS;
+  game.coinTable = new CoinTable(['H', 'B', 'C', 'D']);
+  game.communityCards = [];
+  const bot = game.players.find(player => player.id === 'B');
+  bot.holeCards = [{ rank: 2, suit: 's' }, { rank: 3, suit: 'h' }];
+  game.moveCoin(4, 'B');
+  game.moveCoin(2, 'C');
+  game.moveCoin(1, 'H');
+  const fake = fakeTimers();
+  const actions = [];
+  let driver;
+  driver = new BotDriver({
+    room: { game, hostId: 'H' },
+    onChange: payload => { if (payload?.coinAction) actions.push(payload.coinAction); driver.sync(); },
+    random: () => 0,
+    setTimeoutFn: fake.setTimeoutFn,
+    clearTimeoutFn: fake.clearTimeoutFn,
+    coinDelayMs: 0,
+    coinActionGapMs: 0,
+    changeWaitMs: 0,
+    changeWaitMaxMs: 0
+  });
+  driver.sync();
+  game.moveCoin(4, 'H', 'B');
+  driver.sync();
+  fake.next();
+  assert.deepEqual(actions[0], { type: 'MOVE', coin: 4, fromPlayerId: 'H', toPlayerId: 'B' });
+  assert.equal(bot.currentCoin, 4);
+  driver.stop();
+});
+
 test('a round-one bot robbed with only a larger free coin moves downward', () => {
   const game = new GameRoom({ players: ['H', 'B', 'C', 'D'], botIds: ['B', 'C'], random: () => 0.2 });
   game.phase = PHASES.ROUND_1_COINS;

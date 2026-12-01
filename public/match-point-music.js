@@ -64,6 +64,7 @@
     let audio = null;
     let fadeTimer = null;
     let wanted = false;
+    let pendingPlay = false;
     let preloaded = false;
 
     const enabled = () => read(options.enabled, true) !== false;
@@ -111,29 +112,68 @@
     }
 
     // Starts the track once. Repeated calls while it is already wanted are
-    // no-ops so every extra snapshot cannot restart the song.
+    // no-ops so every extra snapshot cannot restart the song. If autoplay is
+    // blocked, remember the request so a later user gesture can unlock it.
     function play() {
       if (!enabled()) return false;
       const node = element();
       if (!node) return false;
       if (wanted) return true;
       wanted = true;
+      pendingPlay = false;
       try { node.currentTime = 0; } catch (_) { /* not seekable before metadata */ }
       try { node.volume = 0; } catch (_) { /* ignore */ }
       try {
         const result = node.play();
         if (result && typeof result.catch === 'function') {
-          result.catch(() => { wanted = false; cancelFade(); });
+          result.catch(() => {
+            const requested = wanted;
+            wanted = false;
+            pendingPlay = requested;
+            cancelFade();
+          });
         }
       } catch (_) {
         wanted = false;
+        pendingPlay = true;
         return false;
       }
       fadeTo(targetVolume(), fadeInMs);
       return true;
     }
 
+    // Browsers require a user gesture before allowing audible media. Prime
+    // the element muted from that gesture, then replay a cue that was blocked
+    // during a websocket callback. This keeps the workaround local to each
+    // cue and never changes the user's volume preference.
+    function unlock() {
+      if (!enabled()) return false;
+      const node = element();
+      if (!node || typeof node.play !== 'function') return false;
+      if (wanted && node.paused === false) return true;
+      if (wanted) { wanted = false; pendingPlay = true; }
+      const previousMuted = node.muted;
+      const previousVolume = node.volume;
+      try {
+        node.muted = true;
+        node.volume = 0;
+        const result = node.play();
+        const finish = () => {
+          try { node.pause(); node.currentTime = 0; } catch (_) { /* ignore */ }
+          try { node.muted = previousMuted; node.volume = previousVolume; } catch (_) { /* ignore */ }
+          if (pendingPlay) { pendingPlay = false; play(); }
+        };
+        if (result && typeof result.then === 'function') result.then(finish).catch(() => { if (wanted || pendingPlay) pendingPlay = true; });
+        else finish();
+        return true;
+      } catch (_) {
+        try { node.muted = previousMuted; node.volume = previousVolume; } catch (_) { /* ignore */ }
+        return false;
+      }
+    }
+
     function stop() {
+      pendingPlay = false;
       if (!audio) { wanted = false; return; }
       if (!wanted && audio.paused) { wanted = false; return; }
       wanted = false;
@@ -143,6 +183,7 @@
 
     function reset() {
       wanted = false;
+      pendingPlay = false;
       cancelFade();
       if (!audio) return;
       try { audio.pause(); } catch (_) { /* ignore */ }
@@ -169,6 +210,7 @@
 
     return {
       play,
+      unlock,
       stop,
       reset,
       preload,

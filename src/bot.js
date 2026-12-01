@@ -24,6 +24,9 @@ const PHASE_BOARD_LENGTHS = Object.freeze({
 const CATEGORY_STRENGTH = [0.08, 0.38, 0.62, 0.76, 0.84, 0.9, 0.95, 0.98, 1];
 const BOT_STRATEGY = Object.freeze({
   effectThreshold: 0.05,
+  sharedBoardEffectScale: 0.25,
+  hardDefendEquity: 0.82,
+  hardDefendThreat: 0.12,
   rangeCandidates: 192,
   rangeCandidatesThree: 128,
   rangeCandidatesJoker: 96,
@@ -68,7 +71,10 @@ function preflopStrength(holeCards = []) {
   const pair = ranks.length >= 2 && ranks[0] === ranks[1];
   const suited = holeCards.length >= 2 && holeCards[0]?.suit && holeCards[0].suit === holeCards[1].suit;
   const connected = ranks.length >= 2 && Math.abs(ranks[0] - ranks[1]) <= 1;
-  let strength = pair ? 0.7 + high * 0.2 : 0.15 + high * 0.45 + (suited ? 0.04 : 0) + (connected ? 0.03 : 0);
+  // A pocket pair is already a made preflop hand. Keep the top pairs at the
+  // first coin even in a large room: KK/AA should not drift to coin 2 merely
+  // because there are seven other seats.
+  let strength = pair ? 0.78 + high * 0.22 : 0.15 + high * 0.45 + (suited ? 0.04 : 0) + (connected ? 0.03 : 0);
   if (ranks.length >= 3) {
     strength += ((ranks[2] || 2) / 14) * 0.08;
     if (ranks[0] === ranks[2]) strength += 0.1;
@@ -313,10 +319,17 @@ function chooseTargetCoin(game, bot) {
 }
 
 function contestProbability(strength, takenCoin, backupCoin, count) {
-  const taken = coinStrength(takenCoin, count);
-  const backup = coinStrength(backupCoin, count);
-  if (!(taken > backup)) return 0;
-  return clamp((clamp(strength, 0, 1) - backup) / (taken - backup), 0, 1);
+  if (![takenCoin, backupCoin].every(Number.isInteger) || !Number.isInteger(count) || count <= 1) return 0;
+  // A coin is a rank guess, so compare both choices with this bot's own
+  // target rank. The old implementation assumed a smaller numbered coin was
+  // always the better fallback. That made a weak bot abandon coin N when a
+  // player stole it and coin 1 was the only free coin, even though both may
+  // have been competing for coin N.
+  const target = targetCoinFromStrength(strength, count);
+  const takenDistance = Math.abs(takenCoin - target);
+  const backupDistance = Math.abs(backupCoin - target);
+  if (!(takenDistance < backupDistance)) return 0;
+  return clamp((backupDistance - takenDistance) / (backupDistance + 1), 0, 1);
 }
 
 function grabRetryProbability(failures, strategy = BOT_STRATEGY) {
@@ -336,6 +349,14 @@ function previousBoardLengthForPhase(phase) {
 
 function currentRoundBoardLength(game) {
   return PHASE_BOARD_LENGTHS[game.phase] ?? game.communityCards.length;
+}
+
+function isSharedBoardReveal(bot, priorBoard, currentBoard) {
+  const revealed = currentBoard.slice(priorBoard.length);
+  if (!revealed.length) return false;
+  const holeRanks = new Set((bot?.holeCards || []).map(card => card.rank));
+  return revealed.every(card => priorBoard.some(previous => previous.rank === card.rank)
+    && !holeRanks.has(card.rank));
 }
 
 class BotBrain {
@@ -359,9 +380,11 @@ class BotBrain {
     this.mode = null;
     this.target = null;
     this.preferredCoin = null;
+    this.round1Strength = null;
     this.previousCoin = null;
     this.fieldBefore = 0.5;
     this.fieldAfter = 0.5;
+    this.fieldDelta = 0;
     this.improved = false;
     this.observedCoin = null;
     this.lastHeldCoin = null;
@@ -369,6 +392,7 @@ class BotBrain {
     this.lastSteal = null;
     this.failuresByCoin = new Map();
     this.actionCount = 0;
+    this.fieldDelta = 0;
     this.round1Contests = 0;
     this.round1Backup = null;
     this.round1Failed = false;
@@ -395,6 +419,7 @@ class BotBrain {
     this.mode = null;
     this.target = null;
     this.preferredCoin = null;
+    this.round1Strength = null;
     this.previousCoin = null;
     this.observedCoin = bot?.currentCoin ?? null;
     this.lastHeldCoin = null;
@@ -650,8 +675,17 @@ class BotBrain {
     this.roundStartedAt = this.roundStartedAt || now;
     if (game.phase === 'ROUND_1_COINS') {
       this.mode = 'round1';
-      this.target = chooseTargetCoin(game, bot);
+      // Use the bot's percentile in the actual remaining field distribution.
+      // A linear absolute-strength mapping underestimates premium hands in a
+      // large room and overestimates middling hands in a small one.
+      const distribution = this.getDistribution(game, bot, []);
+      const own = this.getOwnSnapshot(game, bot, []);
+      this.round1Strength = percentileOf(distribution, own);
+      this.target = targetCoinFromStrength(this.round1Strength, game.players.length);
       this.preferredCoin = this.target;
+      this.fieldBefore = this.round1Strength;
+      this.fieldAfter = this.round1Strength;
+      this.fieldDelta = 0;
       this.planReady = true;
       return;
     }
@@ -661,10 +695,14 @@ class BotBrain {
     const before = this.fieldScore(game, bot, priorBoard);
     if (this.rangeFilteredBoardLength < currentBoard.length) this.filterPoolForBoard(game, bot, currentBoard);
     const after = this.fieldScore(game, bot, currentBoard);
-    const improved = after - before >= this.strategy.effectThreshold;
+    const sharedReveal = isSharedBoardReveal(bot, priorBoard, currentBoard);
+    const rawDelta = after - before;
+    const delta = sharedReveal ? rawDelta * this.strategy.sharedBoardEffectScale : rawDelta;
+    const improved = delta >= this.strategy.effectThreshold;
     const previousCoin = bot.coinHistory.length ? bot.coinHistory[bot.coinHistory.length - 1] : null;
     this.fieldBefore = before;
     this.fieldAfter = after;
+    this.fieldDelta = delta;
     this.improved = improved;
     this.mode = improved ? 'climb' : 'hold';
     this.previousCoin = previousCoin;
@@ -682,6 +720,8 @@ class BotBrain {
     const priorDistribution = this.getDistribution(game, victim, priorBoard);
     const candidateSnapshots = this.getCandidateSnapshots(game, currentBoard);
     const priorSnapshots = this.getCandidateSnapshots(game, priorBoard);
+    const victimEquity = this.fieldScore(game, victim, currentBoard);
+    if (victimEquity >= this.strategy.hardDefendEquity) return 0.02;
     const weights = normalizeWeights(this.weights.get(robberId) || []);
     let improvedWeight = 0;
     let threatWeight = 0;
@@ -721,6 +761,18 @@ class BotBrain {
       // not a failed grab, so it does not use the round-one contest/backup.
       const isFailedGrab = Boolean(this.lastSteal && this.lastSteal.coin === theft.coin && this.lastSteal.victimId === holder.id);
       if (!isFailedGrab) {
+        if (theft.coin === game.players.length && this.round1Contests < 1 && free.length) {
+          // There is no worse rank to cascade to from the last coin. It is
+          // also the common collision case where two weak hands both want
+          // the only remaining public coin, so reclaim it once before using
+          // the normal cascade fallback.
+          this.round1Contests += 1;
+          this.round1Backup = backup;
+          this.round1Displaced = true;
+          this.lastSteal = null;
+          this.target = theft.coin;
+          return;
+        }
         // Choose the cascade direction from the free coins left in the
         // public area: only larger coins -> move down (k+1), only smaller
         // coins -> move up (k-1), both -> random. The adjacent coin is then
@@ -754,14 +806,22 @@ class BotBrain {
     }
     const robberPrevious = this.lastFinalCoin.get(holder.id);
     const frontRetreat = Number.isInteger(robberPrevious) && robberPrevious < theft.coin;
+    const retreatTarget = theft.coin + 1 <= game.players.length ? theft.coin + 1 : theft.coin;
     this.lastSteal = null;
-    if (this.mode === 'hold' && frontRetreat) {
-      this.target = theft.coin + 1 <= game.players.length ? theft.coin + 1 : bestFreeCoin(theft.coin, game.coinTable.area, random);
+    const retreatProbability = this.defenderRetreatProbability(game, bot, holder.id, theft.coin);
+    const victimEquity = this.fieldScore(game, bot, game.communityCards);
+    const hardDefend = victimEquity >= this.strategy.hardDefendEquity
+      || retreatProbability <= this.strategy.hardDefendThreat;
+    if (hardDefend) {
+      this.target = theft.coin;
       return;
     }
-    const retreatProbability = this.defenderRetreatProbability(game, bot, holder.id, theft.coin);
+    if (this.mode === 'hold' && frontRetreat) {
+      this.target = retreatTarget;
+      return;
+    }
     if (random() < retreatProbability) {
-      this.target = theft.coin + 1 <= game.players.length ? theft.coin + 1 : bestFreeCoin(theft.coin, game.coinTable.area, random);
+      this.target = retreatTarget;
     } else {
       this.target = theft.coin;
     }
@@ -793,7 +853,10 @@ class BotBrain {
           const holder = game.coinTable.owners.get(target);
           if (holder && holder !== bot.id) return { coin: target, fromPlayerId: holder };
         }
-        return this.takeBestFree(game, random);
+        // The cascade must stay on the chosen adjacent rank. Falling back to
+        // an arbitrary free coin can skip the player that just took the
+        // adjacent coin and produce a non-adjacent jump in the first round.
+        return null;
       }
       const target = Number.isInteger(this.target) ? this.target : this.preferredCoin;
       if (!Number.isInteger(target)) return this.takeBestFree(game, random);
@@ -803,11 +866,17 @@ class BotBrain {
         return Number.isInteger(backup) ? { coin: backup, fromPlayerId: null } : this.takeBestFree(game, random);
       }
       if (!free.length) return { coin: target, fromPlayerId: game.coinTable.owners.get(target) || null };
+      // Keep the original low-risk opening when a numerically better fallback
+      // is free. Competition for the last coin is handled when the bot is
+      // actually robbed above.
       if (Number.isInteger(backup) && backup < target) return { coin: backup, fromPlayerId: null };
       if (this.round1Contests >= 1) {
         return Number.isInteger(backup) ? { coin: backup, fromPlayerId: null } : this.takeBestFree(game, random);
       }
-      const probability = contestProbability(estimateStrength(game, bot), target, backup, game.players.length);
+      const strength = Number.isFinite(this.round1Strength)
+        ? this.round1Strength
+        : estimateStrength(game, bot);
+      const probability = contestProbability(strength, target, backup, game.players.length);
       if (random() < probability) {
         this.round1Contests += 1;
         this.round1Backup = backup;
@@ -967,7 +1036,16 @@ class BotDriver {
       }
     }
     const action = brain.nextAction(game, bot, this.random);
-    if (!action || !Number.isInteger(action.coin)) return;
+    if (!action || !Number.isInteger(action.coin)) {
+      // A human can move the adjacent cascade coin between the bot's
+      // snapshot and its timer. Keep waiting for that same adjacent rank;
+      // never replace it with an arbitrary free coin. The next room event or
+      // this short retry will observe the updated owner/area state.
+      if (game.phase === phase && bot.currentCoin === null && brain.round1Displaced) {
+        this.schedule(key, Math.max(25, this.coinDelayMs), () => this.act(bot, phase, key, holdBots), false);
+      }
+      return;
+    }
     if (bot.currentCoin === action.coin) return;
     const owner = game.coinTable.owners.get(action.coin) || null;
     if (owner === bot.id) return;

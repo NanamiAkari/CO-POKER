@@ -10,6 +10,7 @@ function fakeAudio() {
     loop: true,
     volume: 1,
     currentTime: 0,
+    muted: false,
     paused: true,
     playCalls: 0,
     pauseCalls: 0,
@@ -64,6 +65,14 @@ test('play is idempotent so repeated snapshots do not restart the track', () => 
   assert.equal(audio.playCalls, 1);
 });
 
+test('unlock leaves an already playing cue untouched', () => {
+  const { audio, music } = setup();
+  music.play();
+  assert.equal(music.unlock(), true);
+  assert.equal(audio.pauseCalls, 0);
+  assert.equal(music.playing, true);
+});
+
 test('stop fades out and pauses, reset lets the next series play again', () => {
   const { audio, music } = setup();
   music.play();
@@ -112,6 +121,30 @@ test('disabled sound never creates an audio element', () => {
   assert.equal(music.play(), false);
   assert.equal(music.preload(), false);
   assert.equal(created, 0);
+});
+
+test('unlock retries a cue rejected by autoplay policy', async () => {
+  const audio = fakeAudio();
+  audio.play = function play() {
+    this.playCalls += 1;
+    if (!this.muted && !this.unlocked) return Promise.reject(new Error('autoplay blocked'));
+    if (this.muted) this.unlocked = true;
+    this.paused = false;
+    return Promise.resolve();
+  };
+  const music = MatchPointMusic.create({
+    createAudio: () => audio,
+    fadeInMs: 0,
+    fadeOutMs: 0
+  });
+  assert.equal(music.play(), true, 'the browser rejection is asynchronous');
+  await Promise.resolve();
+  assert.equal(music.playing, false);
+  assert.equal(music.unlock(), true);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(audio.playCalls, 3, 'unlock primes the element and retries the pending cue');
+  assert.equal(music.playing, true);
 });
 
 test('volume stays inside a single element and follows preference changes', () => {
