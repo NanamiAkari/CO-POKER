@@ -66,9 +66,18 @@
     let wanted = false;
     let pendingPlay = false;
     let preloaded = false;
+    let unlocked = false;
+    let unlocking = false;
+    let unlockToken = 0;
+    let playToken = 0;
 
     const enabled = () => read(options.enabled, true) !== false;
     const targetVolume = () => clamp01(read(options.volume, 1)) * gain;
+
+    function cancelUnlock() {
+      unlockToken += 1;
+      unlocking = false;
+    }
 
     function element() {
       if (audio || !createAudio) return audio;
@@ -78,6 +87,7 @@
         audio.src = src;
         audio.preload = 'auto';
         audio.loop = false;
+        audio.muted = false;
         audio.volume = 0;
         if (typeof audio.addEventListener === 'function') {
           audio.addEventListener('ended', () => { wanted = false; cancelFade(); });
@@ -119,22 +129,32 @@
       const node = element();
       if (!node) return false;
       if (wanted) return true;
+      cancelUnlock();
       wanted = true;
       pendingPlay = false;
+      const token = ++playToken;
+      try { node.muted = false; } catch (_) { /* ignore */ }
       try { node.currentTime = 0; } catch (_) { /* not seekable before metadata */ }
       try { node.volume = 0; } catch (_) { /* ignore */ }
       try {
         const result = node.play();
-        if (result && typeof result.catch === 'function') {
-          result.catch(() => {
+        if (result && typeof result.then === 'function') {
+          result.then(() => {
+            if (token === playToken) unlocked = true;
+          }, () => {
+            if (token !== playToken) return;
             const requested = wanted;
             wanted = false;
+            unlocked = false;
             pendingPlay = requested;
             cancelFade();
           });
+        } else {
+          unlocked = true;
         }
       } catch (_) {
         wanted = false;
+        unlocked = false;
         pendingPlay = true;
         return false;
       }
@@ -144,50 +164,86 @@
 
     // Browsers require a user gesture before allowing audible media. Prime
     // the element muted from that gesture, then replay a cue that was blocked
-    // during a websocket callback. This keeps the workaround local to each
-    // cue and never changes the user's volume preference.
+    // during a websocket callback. Guard re-entrancy (a single click fires both
+    // pointerup and click) so overlapping calls cannot snapshot muted=true and
+    // leave the element permanently silenced.
     function unlock() {
       if (!enabled()) return false;
       const node = element();
       if (!node || typeof node.play !== 'function') return false;
       if (wanted && node.paused === false) return true;
+      if (unlocking) return true;
       if (wanted) { wanted = false; pendingPlay = true; }
-      const previousMuted = node.muted;
+      if (unlocked) {
+        if (pendingPlay) { pendingPlay = false; return play(); }
+        return true;
+      }
+      unlocking = true;
+      const token = ++unlockToken;
       const previousVolume = node.volume;
+      const restore = () => {
+        try { node.muted = false; node.volume = previousVolume; } catch (_) { /* ignore */ }
+      };
       try {
         node.muted = true;
         node.volume = 0;
         const result = node.play();
         const finish = () => {
+          if (token !== unlockToken) return;
+          unlocking = false;
+          unlocked = true;
           try { node.pause(); node.currentTime = 0; } catch (_) { /* ignore */ }
-          try { node.muted = previousMuted; node.volume = previousVolume; } catch (_) { /* ignore */ }
+          restore();
           if (pendingPlay) { pendingPlay = false; play(); }
         };
-        if (result && typeof result.then === 'function') result.then(finish).catch(() => { if (wanted || pendingPlay) pendingPlay = true; });
+        const fail = () => {
+          if (token !== unlockToken) return;
+          unlocking = false;
+          restore();
+          if (wanted || pendingPlay) pendingPlay = true;
+        };
+        if (result && typeof result.then === 'function') result.then(finish, fail);
         else finish();
         return true;
       } catch (_) {
-        try { node.muted = previousMuted; node.volume = previousVolume; } catch (_) { /* ignore */ }
+        if (token === unlockToken) unlocking = false;
+        restore();
         return false;
       }
     }
 
     function stop() {
+      const wasUnlocking = unlocking;
+      cancelUnlock();
+      playToken += 1;
       pendingPlay = false;
       if (!audio) { wanted = false; return; }
-      if (!wanted && audio.paused) { wanted = false; return; }
+      if (wasUnlocking && !wanted) {
+        try { audio.pause(); audio.currentTime = 0; } catch (_) { /* ignore */ }
+        try { audio.muted = false; } catch (_) { /* ignore */ }
+        return;
+      }
+      if (!wanted && audio.paused) {
+        wanted = false;
+        try { audio.muted = false; } catch (_) { /* ignore */ }
+        return;
+      }
       wanted = false;
+      try { audio.muted = false; } catch (_) { /* ignore */ }
       const node = audio;
       fadeTo(0, fadeOutMs, () => { try { node.pause(); } catch (_) { /* ignore */ } });
     }
 
     function reset() {
+      cancelUnlock();
+      playToken += 1;
       wanted = false;
       pendingPlay = false;
       cancelFade();
       if (!audio) return;
       try { audio.pause(); } catch (_) { /* ignore */ }
       try { audio.currentTime = 0; } catch (_) { /* ignore */ }
+      try { audio.muted = false; } catch (_) { /* ignore */ }
       try { audio.volume = 0; } catch (_) { /* ignore */ }
     }
 

@@ -155,3 +155,111 @@ test('volume stays inside a single element and follows preference changes', () =
   music.refreshVolume();
   assert.equal(audio.volume, 0.2 * 0.5);
 });
+
+test('overlapping unlock calls from pointerup and click never leave the audio muted', async () => {
+  const resolvers = [];
+  const audio = fakeAudio();
+  audio.play = function play() {
+    this.playCalls += 1;
+    this.paused = false;
+    return new Promise(resolve => resolvers.push(resolve));
+  };
+  const music = MatchPointMusic.create({
+    createAudio: () => audio,
+    fadeInMs: 0,
+    fadeOutMs: 0
+  });
+  music.preload();
+  assert.equal(audio.muted, false);
+  // A single click dispatches pointerup followed immediately by click before
+  // the browser resolves the first play() promise.
+  assert.equal(music.unlock(), true);
+  assert.equal(music.unlock(), true);
+  assert.equal(audio.playCalls, 1, 'second unlock while priming in flight is a no-op');
+  resolvers.shift()();
+  await Promise.resolve();
+  assert.equal(audio.muted, false, 'element must be unmuted once priming finishes');
+  assert.equal(audio.paused, true);
+  music.reset();
+  assert.equal(music.play(), true);
+  assert.equal(audio.muted, false);
+  assert.equal(music.playing, true);
+});
+
+test('a rejected unlock restores muted=false so later playback stays audible', async () => {
+  let rejectPrime;
+  const audio = fakeAudio();
+  audio.play = function play() {
+    this.playCalls += 1;
+    if (this.playCalls === 1) return new Promise((_, reject) => { rejectPrime = reject; });
+    this.paused = false;
+    return Promise.resolve();
+  };
+  const music = MatchPointMusic.create({
+    createAudio: () => audio,
+    fadeInMs: 0,
+    fadeOutMs: 0
+  });
+  music.preload();
+  assert.equal(music.unlock(), true);
+  assert.equal(audio.muted, true);
+  rejectPrime(new Error('NotAllowedError'));
+  await Promise.resolve();
+  assert.equal(audio.muted, false, 'failed unlock must not leave muted stuck true');
+  assert.equal(music.play(), true);
+  assert.equal(audio.muted, false);
+  assert.equal(music.playing, true);
+});
+
+test('reset and play supersede an in-flight unlock without pausing or muting the cue', async () => {
+  let resolvePrime;
+  const audio = fakeAudio();
+  audio.play = function play() {
+    this.playCalls += 1;
+    this.paused = false;
+    if (this.playCalls === 1) return new Promise(resolve => { resolvePrime = resolve; });
+    return Promise.resolve();
+  };
+  const music = MatchPointMusic.create({
+    createAudio: () => audio,
+    fadeInMs: 0,
+    fadeOutMs: 0
+  });
+  music.preload();
+  assert.equal(music.unlock(), true);
+  // Next hand starts before the unlock prime resolves.
+  music.reset();
+  assert.equal(music.play(), true);
+  assert.equal(audio.muted, false);
+  assert.equal(music.playing, true);
+  const pausesBefore = audio.pauseCalls;
+  // Stale unlock promise resolves afterwards.
+  resolvePrime();
+  await Promise.resolve();
+  assert.equal(audio.pauseCalls, pausesBefore, 'stale unlock must not pause active playback');
+  assert.equal(audio.muted, false);
+  assert.equal(music.playing, true);
+});
+
+test('a stale play rejection from a superseded hand cannot stop the new hand cue', async () => {
+  let rejectFirst;
+  const audio = fakeAudio();
+  audio.play = function play() {
+    this.playCalls += 1;
+    this.paused = false;
+    if (this.playCalls === 1) return new Promise((_, reject) => { rejectFirst = reject; });
+    return Promise.resolve();
+  };
+  const music = MatchPointMusic.create({
+    createAudio: () => audio,
+    fadeInMs: 0,
+    fadeOutMs: 0
+  });
+  assert.equal(music.play(), true);
+  music.reset();
+  assert.equal(music.play(), true);
+  rejectFirst(new Error('AbortError'));
+  await Promise.resolve();
+  assert.equal(music.playing, true);
+  assert.equal(audio.muted, false);
+});
