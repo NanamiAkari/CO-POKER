@@ -263,3 +263,37 @@ test('a stale play rejection from a superseded hand cannot stop the new hand cue
   assert.equal(music.playing, true);
   assert.equal(audio.muted, false);
 });
+
+test('zero music volume silences even an element with a read-only volume', () => {
+  const audio = fakeAudio();
+  Object.defineProperty(audio, 'volume', { get: () => 1, set: () => { throw new Error('read-only'); } });
+  let level = 0;
+  const music = MatchPointMusic.create({ createAudio: () => audio, volume: () => level, fadeInMs: 0, fadeOutMs: 0 });
+  music.play();
+  assert.equal(audio.muted, true);
+  level = .25;
+  music.refreshVolume();
+  assert.equal(audio.muted, false);
+  level = 0;
+  music.refreshVolume();
+  assert.equal(audio.muted, true);
+  music.stop();
+  assert.equal(audio.paused, true);
+});
+
+test('a gesture during fade-out never restarts the previous cue', () => {
+  let tick, now = 0;
+  const { music, audio } = setup({
+    setInterval(fn) { tick = fn; return 1; }, clearInterval() { tick = null; },
+    now: () => now, fadeOutMs: 600
+  });
+  music.play();
+  music.stop();
+  music.unlock();
+  assert.equal(audio.playCalls, 1);
+  now = 600;
+  tick();
+  assert.equal(audio.paused, true);
+  assert.equal(audio.volume, 0);
+  assert.equal(tick, null);
+});

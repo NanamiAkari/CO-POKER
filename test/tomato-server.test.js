@@ -125,3 +125,43 @@ test('tomato throws have no cooldown and every click is broadcast', async t => {
   assert.equal(room.host.queue.some(event => event.type === 'TOMATO_ERROR'), false);
 });
 
+
+test('seat actions reach exactly one room and use the authenticated sender', async t => {
+  const f = await fixture(t);
+  const room = await f.room('alice', { spectatorSlots: 1 });
+  const bob = await f.join(room, 'bob');
+  const watcher = await f.join(room, 'yo', 'SPECTATOR');
+  const elsewhere = await f.room('other');
+  const payload = { type: 'SEAT_ACTION', roomId: room.roomId, targetPlayerId: 'bob', fromPlayerId: 'forged' };
+  const ids = new Set();
+  for (const kind of ['cappuccino', 'egg', 'slipper']) {
+    const [sent, hit, seen] = await Promise.all([
+      room.host.request({ ...payload, kind }, 'SEAT_ACTION'),
+      bob.next('SEAT_ACTION'),
+      watcher.next('SEAT_ACTION')
+    ]);
+    assert.deepEqual(hit, sent);
+    assert.deepEqual(seen, sent);
+    assert.equal(sent.action.fromPlayerId, 'alice');
+    assert.equal(sent.action.toPlayerId, 'bob');
+    assert.equal(sent.action.kind, kind);
+    assert.ok(sent.action.actionId);
+    ids.add(sent.action.actionId);
+  }
+  assert.equal(ids.size, 3);
+  for (const [sender, kind, targetPlayerId, code] of [
+    [watcher, 'egg', 'bob', 'SPECTATOR'],
+    [room.host, 'slipper', 'alice', 'SELF_TARGET'],
+    [room.host, 'egg', 'yo', 'UNKNOWN_TARGET'],
+    [room.host, 'cappuccino', 'other', 'UNKNOWN_TARGET'],
+    [room.host, '__proto__', 'bob', 'INVALID_KIND'],
+    [room.host, 'unknown', 'bob', 'INVALID_KIND']
+  ]) {
+    const err = await sender.request({ ...payload, kind, targetPlayerId }, 'SEAT_ACTION_ERROR');
+    assert.equal(err.code, 'SEAT_ACTION_' + code);
+    assert.equal(Object.hasOwn(err, 'state'), false);
+  }
+  for (const client of [elsewhere.host, room.host, bob, watcher]) {
+    assert.equal(client.queue.some(msg => ['SEAT_ACTION', 'ROOM_STATE'].includes(msg.type)), false);
+  }
+});

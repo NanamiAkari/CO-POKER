@@ -898,6 +898,7 @@ class BotDriver {
   constructor({
     room,
     onChange,
+    canRun = () => true,
     onError = error => console.error('[bot] action failed:', error),
     random = Math.random,
     now = Date.now,
@@ -913,6 +914,7 @@ class BotDriver {
   }) {
     this.room = room;
     this.onChange = onChange;
+    this.canRun = canRun;
     this.onError = onError;
     this.random = random;
     this.now = now;
@@ -942,7 +944,7 @@ class BotDriver {
     const delay = Math.max(0, Math.floor(baseDelay + (jitter ? this.random() * baseDelay : 0)));
     const timer = this.setTimeoutFn(() => {
       this.timers.delete(key);
-      if (this.stopped) return;
+      if (this.stopped || !this.canRun()) return;
       try { action(); } catch (error) { this.onError(error); }
     }, delay);
     this.timers.set(key, timer);
@@ -956,6 +958,12 @@ class BotDriver {
     const now = this.now();
     for (const bot of bots) {
       try { this.brainFor(bot).observeState(game, bot, now); } catch (error) { this.onError(error); }
+    }
+    // Keep observing legal moves, but do not start timing a bot's response
+    // until every human has finished the transition to this round.
+    if (!this.canRun()) {
+      this.cancelPending();
+      return;
     }
 
     if (COIN_PHASES.has(game.phase)) {
@@ -1053,10 +1061,14 @@ class BotDriver {
     }
   }
 
-  stop() {
-    this.stopped = true;
+  cancelPending() {
     for (const timer of this.timers.values()) this.clearTimeoutFn(timer);
     this.timers.clear();
+  }
+
+  stop() {
+    this.stopped = true;
+    this.cancelPending();
   }
 }
 

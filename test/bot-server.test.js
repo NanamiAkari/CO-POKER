@@ -14,8 +14,15 @@ async function fixture(t) {
     const ws = new WebSocket(`ws://127.0.0.1:${address.port}`);
     const pending = [];
     const queue = [];
+    let readyRound = 0, seated = false;
     ws.on('message', raw => {
       const value = JSON.parse(raw.toString());
+      // These headless players have no deal animation to wait for.
+      if (value.type === 'GAME_STARTED') seated = Boolean(value.resumeToken);
+      if (seated && value.state?.phase.endsWith('_COINS') && value.state.roundId !== readyRound) {
+        readyRound = value.state.roundId;
+        ws.send(JSON.stringify({ type: 'ROUND_READY', roomId: value.state.roomId, roundId: readyRound }));
+      }
       const index = pending.findIndex(waiter => waiter.type === value.type);
       if (index >= 0) {
         const waiter = pending.splice(index, 1)[0];
@@ -134,7 +141,7 @@ test('seven bots fill the table and the honor ladder counts every seat', async t
       const self = game.players.find(player => player.id === 'host');
       if (self.currentCoin === null) {
         const free = [...game.coinTable.area][0];
-        if (free !== undefined) host.ws.send(JSON.stringify({ type: 'MOVE_COIN', roomId, coin: free }));
+        if (free !== undefined) host.ws.send(JSON.stringify({ type: 'MOVE_COIN', roomId, roundId: game.roundId, coin: free }));
       }
     }
     await sleep(10);
@@ -184,6 +191,9 @@ test('bots accept social actions such as tomatoes like any other player', async 
   await host.request({ type: 'ADD_BOT', roomId }, 'ROOM_STATE');
   const lobbyTomato = await host.request({ type: 'THROW_TOMATO', roomId, targetPlayerId: 'Robot Jack' }, 'TOMATO_THROW');
   assert.equal(lobbyTomato.action.toPlayerId, 'Robot Jack');
+  const coffee = await host.request({ type: 'SEAT_ACTION', kind: 'cappuccino', roomId, targetPlayerId: 'Robot Jack' }, 'SEAT_ACTION');
+  assert.equal(coffee.action.toPlayerId, 'Robot Jack');
+  assert.equal(coffee.action.kind, 'cappuccino');
 
   await host.request({ type: 'START_GAME', roomId }, 'GAME_STARTED');
   const botMove = await host.next('ROOM_STATE');
@@ -217,7 +227,7 @@ test('bots complete a three-card game while updating their ranges', async t => {
       const self = game.players.find(player => player.id === 'host');
       if (self.currentCoin === null) {
         const free = [...game.coinTable.area][0];
-        if (free !== undefined) host.ws.send(JSON.stringify({ type: 'MOVE_COIN', roomId, coin: free }));
+        if (free !== undefined) host.ws.send(JSON.stringify({ type: 'MOVE_COIN', roomId, roundId: game.roundId, coin: free }));
       }
     }
     await sleep(10);
@@ -242,7 +252,7 @@ test('bots complete a joker game without stalling', async t => {
       const self = game.players.find(player => player.id === 'host');
       if (self.currentCoin === null) {
         const free = [...game.coinTable.area][0];
-        if (free !== undefined) host.ws.send(JSON.stringify({ type: 'MOVE_COIN', roomId, coin: free }));
+        if (free !== undefined) host.ws.send(JSON.stringify({ type: 'MOVE_COIN', roomId, roundId: game.roundId, coin: free }));
       }
     }
     await sleep(10);

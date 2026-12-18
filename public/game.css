@@ -17,6 +17,48 @@
 .volume-row{align-items:center}
 .volume-row input[type=range]{width:150px;flex-shrink:0;accent-color:#bfa36b;background:transparent}
 .volume-row input[type=range]:disabled{opacity:.35}
+.score-numbers { font-size: 15px; font-variant-numeric: tabular-nums; }
+.score-numbers .win { color: #aad7b0; }
+.score-numbers .loss { color: #efa990; }
 .score-pips.compact{gap:6px}
 .score-pips.compact .score-row{gap:3px}
 .score-pips.compact .score-row span{width:16px;height:16px;font-size:9px}
+
+/* The last of five board cards (after three hole cards) lands by 1.56s. */
+.game-canvas .deal .playing-card { animation-duration: 1s; animation-delay: calc(var(--order, 0) * .08s); }
+.less-motion .game-canvas .deal .playing-card { animation-delay: 0s; }
+.reconnect-shade {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: #041410c9;
+}
+.reconnect-card, .pause-notice {
+  color: #e7dfc7;
+  border: 1px solid #c9ae79a6;
+  border-radius: 16px;
+  background: #16332c;
+  box-shadow: 0 10px 40px #0006;
+  text-align: center;
+}
+.reconnect-card { padding: 26px; font-size: 15px; max-width: 430px; }
+.reconnect-card strong, .pause-notice strong { color: #e8cc88; }
+.reconnect-card p { line-height: 1.65; }
+.pause-notice {
+  position: fixed;
+  z-index: 85;
+  top: 12%;
+  left: 50%;
+  transform: translateX(-50%);
+  display: grid;
+  gap: 5px;
+  width: min(340px, 94vw);
+  padding: 12px 18px;
+  pointer-events: none;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.pause-notice small { color: #bacfbf; font-variant-numeric: tabular-nums; }

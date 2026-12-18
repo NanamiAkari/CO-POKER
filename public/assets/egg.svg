@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+  <defs>
+    <radialGradient id="shell" cx=".29" cy=".25" r=".78"><stop stop-color="#fffef4"/><stop offset=".42" stop-color="#fff2d2"/><stop offset=".78" stop-color="#f1bc7d"/><stop offset="1" stop-color="#b06032"/></radialGradient>
+  </defs>
+  <g transform="rotate(24 48 48)">
+    <path d="M48 5C66 5 81 37 81 56a33 34 0 1 1-66 0C15 37 30 5 48 5Z" fill="url(#shell)" stroke="#a9572c" stroke-width="2"/>
+    <path d="M21 45Q23 24 40 13Q28 25 27 42Q22 52 21 45Z" fill="white" opacity=".8"/>
+    <path d="M18 57Q22 87 54 87Q23 81 18 57" fill="#ffdc9c"/>
+    <g fill="#b06b41" opacity=".49"><circle cx="59" cy="26" r="2"/><circle cx="65" cy="33" r="1.4"/><circle cx="56" cy="32" r="1"/><circle cx="28" cy="66" r="2.2"/><circle cx="37" cy="69" r="1.6"/><circle cx="32" cy="60" r="1.1"/><circle cx="60" cy="76" r="2.2"/></g>
+  </g>
+</svg>

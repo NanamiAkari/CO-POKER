@@ -12,12 +12,13 @@
     const n = Number(value);
     return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : fallback;
   };
-  const freshState = () => ({phase:'WAITING',players:[],spectators:[],communityCards:[],ownHoleCards:[],coinHistory:[],finalHands:[],result:null,hostId:null,maxPlayers:8,options:{handCardCount:2,handUsageRule:'any',historyVisibility:'all',includeJokers:false,seriesLength:3},successCount:0,failureCount:0,rematchConfirmed:[],comparisonSkip:false,comparisonSkipVotes:[],seriesHistory:[],lifetimeStats:[],bots:[]});
+  const freshState = () => ({phase:'WAITING',roundId:0,lastHandId:0,handOptions:null,offlinePlayers:[],players:[],spectators:[],communityCards:[],ownHoleCards:[],coinHistory:[],finalHands:[],result:null,hostId:null,maxPlayers:8,options:{handCardCount:2,handUsageRule:'any',historyVisibility:'all',includeJokers:false,seriesLength:3},successCount:0,failureCount:0,rematchConfirmed:[],comparisonSkip:false,comparisonSkipVotes:[],seriesHistory:[],lifetimeStats:[],bots:[]});
   const saved = (() => { try { return JSON.parse(localStorage.getItem('poker.preferences.v2') || '{}'); } catch { return {}; } })();
   const app = createApp({setup() {
     const inRoom=ref(false), panel=ref(null), ruleStep=ref(0), roomId=ref(''), playerId=ref(''), role=ref('PLAYER');
     const name=ref(saved.name || ''), joinCode=ref(''), joinRole=ref('PLAYER');
     const connected=ref(false), pending=ref(false), busy=ref(false), scale=ref(1), fullscreen=ref(false);
+    const portrait=ref(false);
     const state=reactive(freshState()), presentation=ref('idle'), revealIndex=ref(0), selectionLit=ref(false), compareIndex=ref(0), verdictVisible=ref(false), summaryIndex=ref(0);
     const activeSeatAction=ref(null);
     const completedComparisonCount=ref(0), comparisonHover=ref(null), comparisonFocus=ref(null), comparisonPinned=ref(null), seriesTableMode=ref('series'), honorTip=ref(null);
@@ -31,7 +32,7 @@
     const prefs=reactive({
       sound:saved.sound===true,
       reducedMotion:saved.reducedMotion ?? window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-      pace:saved.pace==='standard'?'standard':'relaxed',
+      pace:['fast','standard','relaxed'].includes(saved.pace)?saved.pace:'standard',
       volumes:{
         master:clampVolume(saved.volumes?.master,1),
         table:clampVolume(saved.volumes?.table,1),
@@ -47,6 +48,11 @@
     let socket=null, socketSerial=0, queue=Promise.resolve(), generation=0, noticeTimer, pendingTimer, pendingCommand=null, audioContext, coinTimers=new Map(), coinFlights=new Map();
     let lastResultKey='', activeFlights=new Set(), focusBeforePanel=null, detailCloseTimer;
     let receivedResultKey='', liveSkipState=null;
+    const seatStorageKey='poker.activeSeat.v1';
+    const reconnecting=ref(false), offlinePlayers=ref([]), offlineSeconds=ref(0);
+    const paused=computed(()=>reconnecting.value||offlinePlayers.value.length>0);
+    let seat=null, retryTimer, offlineTimer, retries=0, lastReadyRound=0;
+    const currentRules=computed(()=>state.handOptions||state.options);
     const retiredResultKeys=new Set();
     const tomatoSound=window.TomatoSound.create({
       getContext:()=>audioContext,
@@ -58,20 +64,22 @@
       if(!socket||socket.readyState!==WebSocket.OPEN)return false;
       socket.send(JSON.stringify(payload));return true;
     }});
-    const tomato=window.TomatoInteractions.create({roomId,playerId,document,frame:window,reducedMotion:()=>prefs.reducedMotion,onThrow:()=>tomatoSound.playThrow(),onImpact:()=>tomatoSound.playImpact(),send(payload){
+    const seatEffects=window.TomatoInteractions.actions;
+    const tomato=window.TomatoInteractions.create({roomId,playerId,document,frame:window,reducedMotion:()=>prefs.reducedMotion,onThrow:action=>tomatoSound.playThrow(action.kind),onImpact:action=>tomatoSound.playImpact(action.kind),send(payload){
       if(!socket||socket.readyState!==WebSocket.OPEN)return false;
       socket.send(JSON.stringify(payload));return true;
     }});
     const isHost=computed(()=>state.hostId===playerId.value);
     const isResult=computed(()=>Boolean(state.result));
     const resultPresented=computed(()=>['summary','table'].includes(presentation.value));
+    const pairSummary=computed(()=>resultPresented.value&&isResult.value&&state.phase!=='GAME_OVER');
     const displayedSuccessCount=computed(()=>Math.max(0,state.successCount-(state.result?.success&&!resultPresented.value?1:0)));
     const displayedFailureCount=computed(()=>Math.max(0,state.failureCount-(state.result&&!state.result.success&&!resultPresented.value?1:0)));
-    const handCount=computed(()=>state.options?.handCardCount || 2);
+    const handCount=computed(()=>currentRules.value?.handCardCount || 2);
     const opponents=computed(()=>state.players.filter(p=>p.id!==playerId.value));
     // Up to eight players share the table. When more than four opponents are
     // seated the row switches to a compact seat treatment so every seat keeps
-    // its own coin and tomato action anchor inside the fixed 1200x760 canvas.
+    // its own coin and interaction anchor inside the fixed 1200x760 canvas.
     const maxPlayers=computed(()=>state.maxPlayers||8);
     // The lobby grows with the actual player count instead of reserving all
     // eight seats. Keep one invite slot while there is still room.
@@ -79,29 +87,29 @@
     const compactSeats=computed(()=>opponents.value.length+emptySeatCount.value>4);
     const bots=computed(()=>Array.isArray(state.bots)?state.bots:[]);
     const seriesLength=computed(()=>{
-      const value=Number(state.options?.seriesLength);
+      const value=Number(currentRules.value?.seriesLength);
       return Number.isInteger(value)&&value>=1?value:3;
     });
     const compactScorePips=computed(()=>seriesLength.value>7);
-    // Three match-point cues share the "音乐" volume and only ever play at the
-    // start of a deciding hand. Each cue keeps its own audio element so a
-    // switch never restarts the track that is still running.
+    // Only one of the three tracks can be active for a given score.
     const CUE_SOURCES={
-      tie:'/assets/bgm/match-point.mp3?v=20261127-match-point-cues',
-      win:'/assets/bgm/win-match-point.mp3?v=20261127-match-point-cues',
-      lose:'/assets/bgm/lose-match-point.mp3?v=20261127-match-point-cues'
+      tie:'/assets/bgm/match-point.mp3?v=20261218-levels',
+      win:'/assets/bgm/win-match-point.mp3?v=20261218-levels',
+      lose:'/assets/bgm/lose-match-point.mp3?v=20261218-levels'
     };
     const cuePlayers={};
     for(const [cue,src] of Object.entries(CUE_SOURCES)){
       cuePlayers[cue]=window.MatchPointMusic.create({
-        src,
+        src, gain:1,
         enabled:()=>prefs.sound,
         volume:()=>clampVolume(prefs.volumes.master)*clampVolume(prefs.volumes.music)
       });
     }
     // Room rules can be edited in the lobby and between hands. The series
     // target is intentionally frozen while a series is still running.
-    const roomSettingsEditable=computed(()=>['WAITING','SETTLEMENT','GAME_OVER'].includes(state.phase));
+    const roomSettingsEditable=computed(()=>!paused.value&&(
+      state.phase==='WAITING'||(['SETTLEMENT','GAME_OVER'].includes(state.phase)&&(!isResult.value||resultPresented.value))
+    ));
     const canEditSeriesLength=computed(()=>state.phase!=='SETTLEMENT');
     const roomSettingsHint=computed(()=>{
       if(state.phase==='GAME_OVER')return '本场已结束。修改后，所有玩家需要重新确认下一场。';
@@ -116,15 +124,21 @@
     }));
     function stopMatchPointCues(){for(const player of Object.values(cuePlayers))player.stop();}
     function resetMatchPointCues(){for(const player of Object.values(cuePlayers))player.reset();}
-    function unlockMatchPointCues(){
+    function unlockGameAudio(){
       if(!prefs.sound)return;
+      // A restored sound preference can create the context before any gesture.
+      if(audioContext?.state==='suspended')void tomatoSound.prime();
       // Keep the gesture warm-up lazy: only the active cue (or an already
       // created cue waiting for a retry) needs an audio element. This avoids
       // downloading all three long tracks on the first click in a room that
       // is nowhere near match point.
       for(const [cue,player] of Object.entries(cuePlayers)){
-        if(player.element||cue===matchPointCue.value)player.unlock?.();
+        if(player.element||(inRoom.value&&cue===matchPointCue.value))player.unlock?.();
       }
+    }
+    // Only an active deal may recover a missed cue on unmute or seat restoration.
+    function recoverDealMusic(){
+      if(inRoom.value&&connected.value&&!state.result&&COIN_PHASES.includes(state.phase)&&matchPointCue.value)playMatchPointCue();
     }
     function playMatchPointCue(cue=matchPointCue.value){
       if(!prefs.sound||!cue||!cuePlayers[cue])return false;
@@ -140,23 +154,31 @@
     const availableCoins=computed(()=>state.phase==='WAITING'?[]:Array.from({length:state.players.length},(_,i)=>i+1).filter(n=>!state.players.some(p=>p.currentCoin===n)));
     // Coin flights are independent. Only a blocking table presentation
     // (deal, round change, reveal) may freeze the whole tray.
-    const canAct=computed(()=>connected.value&&role.value==='PLAYER'&&!busy.value&&COIN_PHASES.includes(state.phase));
-    // Spectators watch only: tomato throws and private player marks are
-    // player-only social actions.
-    const canSendTomato=computed(()=>connected.value&&!isResult.value&&role.value==='PLAYER');
-    const canOpenSeatActions=computed(()=>connected.value&&inRoom.value&&role.value==='PLAYER');
+    const canAct=computed(()=>connected.value&&!paused.value&&role.value==='PLAYER'&&!busy.value&&COIN_PHASES.includes(state.phase));
+    // Spectators can watch reactions, but only seated players can initiate them.
+    const marksLocked=ref(false);
+    const canOpenSeatActions=computed(()=>connected.value&&inRoom.value&&role.value==='PLAYER'&&!marksLocked.value&&!state.result);
     const marks=Marks.create({
       Vue,
       storage:typeof localStorage==='undefined'?null:localStorage,
       roomId,
       playerId,
       handCount,
-      includeJokers:computed(()=>state.options?.includeJokers===true)
+      includeJokers:computed(()=>currentRules.value?.includeJokers===true)
+    });
+    const extras=window.RoundPanels.create({
+      Vue,state,role,playerId,roomId,marks,panel,openPanel,closePanel,tone,notify,browser:window,
+      sendRead(request){
+        if(!socket||socket.readyState!==WebSocket.OPEN)return false;
+        socket.send(JSON.stringify(request));
+        return true;
+      }
     });
     const canTakeCoin=computed(()=>canAct.value&&myCoin.value===null);
-    const showSkipComparison=computed(()=>role.value==='PLAYER'&&Boolean(state.result)&&['hold','select','gap','compare'].includes(presentation.value));
+    const revealing=computed(()=>Boolean(state.result)&&['hold','select','gap','compare'].includes(presentation.value));
+    const showSkipComparison=computed(()=>role.value==='PLAYER'&&revealing.value);
     const hasSkippedComparison=computed(()=>state.comparisonSkipVotes.includes(playerId.value));
-    const canSkipComparison=computed(()=>showSkipComparison.value&&connected.value&&!pending.value&&!hasSkippedComparison.value&&!state.comparisonSkip);
+    const canSkipComparison=computed(()=>showSkipComparison.value&&connected.value&&!paused.value&&!pending.value&&!hasSkippedComparison.value&&!state.comparisonSkip);
     const confirmed=computed(()=>state.rematchConfirmed.includes(playerId.value));
     const communitySlots=computed(()=>Array.from({length:5},(_,i)=>state.communityCards[i] || null));
     const phases=['发牌','翻牌','转牌','河牌','揭示'];
@@ -192,8 +214,6 @@
     const restRows=computed(()=>lifetimeRows.value.slice(3));
     const revealEntry=computed(()=>sortedFinalHands.value[revealIndex.value]);
     const comparison=computed(()=>state.result?.comparisons[compareIndex.value]);
-    const compareEntries=computed(()=>comparison.value?[comparison.value.higherPlayerId,comparison.value.lowerPlayerId].map(id=>state.finalHands.find(p=>p.playerId===id)).filter(Boolean):[]);
-    const comparisonSymbol=computed(()=>comparison.value?.comparison===0?'=':comparison.value?.comparison<0?'＜':'＞');
     const summaryEntry=computed(()=>sortedFinalHands.value[summaryIndex.value] || sortedFinalHands.value[0]);
     const comparisonSteps=computed(()=>(state.result?.comparisons || []).map((item,index)=>({
       ...item,index,
@@ -203,11 +223,27 @@
       symbol:item.comparison===0?'＝':item.comparison<0?'＜':'＞',
       resultLabel:item.comparison===0?'平局 · 顺序正确':item.passed?'由弱到强 · 顺序正确':'后一位牌力更弱 · 顺序错误'
     })));
+    const reviewIndex=ref(0);
+    const reviewSteps=computed(()=>state.result?.success?comparisonSteps.value:comparisonSteps.value.filter(step=>!step.passed));
+    const reviewStep=computed(()=>reviewSteps.value[reviewIndex.value]||reviewSteps.value[0]);
+    const detailFor=step=>step&&window.SettlementDetails?.describe(step,state.finalHands);
+    const reviewDetail=computed(()=>detailFor(reviewStep.value));
+    const currentDetail=computed(()=>detailFor(comparison.value));
+    const actualOrder=computed(()=>window.SettlementDetails?.actualOrder(state.finalHands)||[]);
+    function changeReview(direction){
+      const total=reviewSteps.value.length;
+      if(!total)return;
+      closeComparisonDetail();
+      reviewIndex.value=(reviewIndex.value+direction+total)%total;
+    }
     const inspectedComparison=computed(()=>{
       const index=comparisonHover.value ?? comparisonFocus.value ?? comparisonPinned.value;
       return index===null?null:comparisonSteps.value.find(step=>step.index===index&&step.completed) || null;
     });
-    const comparisonDetail=computed(()=>inspectedComparison.value&&window.SettlementDetails?window.SettlementDetails.describe(inspectedComparison.value,state.finalHands):null);
+    // The order row follows the enlarged pair while it is open, then returns
+    // to the comparison selected with the arrows.
+    const reviewedStep=computed(()=>presentation.value==='summary' ? inspectedComparison.value || reviewStep.value : null);
+    const comparisonDetail=computed(()=>detailFor(inspectedComparison.value)||null);
     const activeSettlementPlayers=computed(()=>presentation.value==='select'&&revealEntry.value?[revealEntry.value.playerId]:presentation.value==='compare'&&comparison.value?[comparison.value.higherPlayerId,comparison.value.lowerPlayerId]:[]);
     function toggleComparisonDetail(index){if(comparisonPinned.value===index){closeComparisonDetail();return;}comparisonPinned.value=index;}
     function hoverComparison(index){clearTimeout(detailCloseTimer);comparisonHover.value=index;}
@@ -228,14 +264,14 @@
       chat.closeChat();
       activeSeatAction.value=activeSeatAction.value===id?null:id;
     }
-    function sendTomatoAndClose(id){
-      if(!canSendTomato.value)return;
-      primeTomatoSound();
-      tomato.sendTomato(id);
+    function sendSeatEffect(id,kind){
+      if(!canOpenSeatActions.value||!opponents.value.some(player=>player.id===id))return;
+      primeSeatSounds();
+      if(!tomato.sendAction(kind,id))notify('互动未发送，请重试',true);
       closeSeatActions();
     }
     function openMark(targetId){
-      if(!targetId||targetId===playerId.value)return;
+      if(!canOpenSeatActions.value||!targetId||targetId===playerId.value)return;
       if(!state.players.some(player=>player.id===targetId))return;
       closeSeatActions();chat.closeChat();
       if(!marks.openMark(targetId))return;
@@ -244,6 +280,7 @@
       tone('card');
     }
     function saveMark(){
+      if(!canOpenSeatActions.value)return;
       marks.saveMark();
       panel.value=null;
       nextTick(()=>focusBeforePanel?.focus?.());
@@ -272,10 +309,11 @@
       const canvas=element.closest?.('.game-canvas');
       if(!canvas){hideHonorTip();return;}
       const canvasRect=canvas.getBoundingClientRect();
-      const scale=canvasRect.width/1200||1;
+      const width=canvas.offsetWidth||1200;
+      const scale=canvasRect.width/width||1;
       const rect=element.getBoundingClientRect();
       const below=Boolean(element.classList?.contains('honor-name'));
-      honorTip.value={text,below,x:Math.min(1030,Math.max(170,(rect.left+rect.width/2-canvasRect.left)/scale)),y:(below?rect.bottom-canvasRect.top:rect.top-canvasRect.top)/scale+(below?8:-8)};
+      honorTip.value={text,below,x:Math.min(width-170,Math.max(170,(rect.left+rect.width/2-canvasRect.left)/scale)),y:(below?rect.bottom-canvasRect.top:rect.top-canvasRect.top)/scale+(below?8:-8)};
     }
     function showFinalTable(){if(!isResult.value)return;hideHonorTip();closeComparisonDetail();presentation.value='table';}
     function showSettlementSummary(){if(!isResult.value)return;hideHonorTip();closeComparisonDetail();presentation.value='summary';}
@@ -288,12 +326,12 @@
       if(role.value==='SPECTATOR')return state.players.find(player=>player.id===id)?.holeCards?.[index]||null;
       return presentation.value==='table'?finalHandFor(id)?.holeCards?.[index]||null:null;
     }
-    const historyLabel=computed(()=>({all:'历史公开',self:'历史仅自己可见',none:'隐藏历史'})[state.options?.historyVisibility]);
-    const panelTitle=computed(()=>({create:'创建房间',join:'加入房间',rules:'玩法手册',settings:'游戏设置','room-settings':'房间设置',mark:'标记玩家',leave:'离开牌桌'})[panel.value]);
+    const historyLabel=computed(()=>({all:'历史公开',self:'历史仅自己可见',none:'隐藏历史'})[currentRules.value?.historyVisibility]);
+    const panelTitle=computed(()=>({practice:'新手练习',best:'最佳五张',invite:'邀请入座',replay:'牌局复盘',create:'创建房间',join:'加入房间',rules:'玩法手册',settings:'游戏设置','room-settings':'房间设置',mark:'标记玩家',leave:'离开牌桌'})[panel.value]);
     const heroCards=[{rank:13,suit:'c'},{rank:14,suit:'h'},{rank:12,suit:'s'}];
     const rulePages=[
       {title:'游戏目标',topic:'目标',intro:'这是一款 2–8 人的合作游戏。每位玩家根据自己的手牌和公共牌，判断自己的牌力在全桌的排名。',items:[
-        '默认使用 52 张扑克牌。房主开启“牌堆加入大小王”后为 54 张。手牌只对本人可见，公共牌所有人共用。',
+        '默认使用 52 张牌，加入大小王后为 54 张。玩家只能看自己的手牌，观战者能看到全桌手牌。大家共用已翻开的公共牌。',
         '有几名玩家，就有几枚硬币：1 号代表最强，2 号代表第二强，依此类推。观战者不占用硬币。',
         '没有下注或筹码输赢。全体玩家共同挑战：累计成功或失败达到房间设定的场次即结束整场，不要求连续。默认各 3 局。'
       ],note:'一局包括四轮选币和一次最终结算；一场游戏可以包含多局。创建房间时可选择 1–5 场或自定义场次。'},
@@ -303,7 +341,7 @@
         ['转牌','再翻开第 4 张公共牌','重新选硬币'],
         ['河牌','翻开第 5 张公共牌','选出最终排名硬币'],
         ['揭示与结算','依次展示玩家手牌与最大五张牌','按最后一轮硬币比较']
-      ]},items:['每轮硬币分完后自动进入下一阶段。进入下一轮时硬币回到公共区，上一轮选择锁定。','前三轮的选择只是参考，只有河牌这一轮的硬币参与结算。'],note:'当前没有选币倒计时。发牌阶段不足五张牌，还不能组成完整牌型。'},
+      ]},items:['每轮硬币分完后自动进入下一阶段。进入下一轮时硬币回到公共区，上一轮选择锁定。','前三轮的选择只是参考，只有河牌这一轮的硬币参与结算。'],note:'选币不限时。人机会等所有真人玩家发牌或翻牌结束、能操作后再行动。'},
       {title:'拿取、归还与抢夺',topic:'硬币',intro:'每名玩家同时最多持有一枚硬币。硬币数字始终表示预测的排名。',table:{head:['点击的位置','会发生什么'],rows:[
         ['公共区硬币','你没有硬币时，可以拿到自己面前'],
         ['自己的硬币','归还到公共区，之后可以重新选'],
@@ -327,23 +365,37 @@
       {title:'最终顺序如何判定',topic:'结算',intro:'按硬币从大到小依次揭示。后出现的牌组必须比前一位更大或相等，才算顺序正确。',example:true,items:[
         '例如三人局：3 号高牌、2 号一对、1 号两对。先比较 3 与 2，再比较 2 与 1，两个比较都通过，本局成功。',
         '如果 2 号是一对，而 1 号是高牌，最后一步变弱，本局失败。',
-        '平局通过；不要求每个人都严格大于前一位。N 名玩家共比较 N−1 次，即使前面失败也会比完全部相邻组合。'
-      ],note:'一局只计一次成功或失败，不会因多处顺序错误而扣多次。揭示中会高亮系统选中的五张牌，再展示比较结果。'},
+        '在牌桌点队友头像可标记牌型或底牌。结算后打开“复盘”，可以逐轮回看，还能在“我的猜牌”核对标记。',
+        '绿色 ✓ 表示通过，红色 × 表示顺序排反。发光的是分出大小的关键牌，平局也通过。点击牌组可放大，用左右箭头切换。点「最佳五张」可以逐人看牌。'
+      ],note:'每局只计一次成败。“直接看结算”只跳过自己的动画，全桌跳过需所有玩家同意。'},
       {title:'下一局与房间设置',topic:'房间',intro:'普通结算后，全体玩家选择“下一局”才重新发牌，成功和失败次数继续累计。',items:[
         '累计成功或失败达到房间设定的场次后，整场结束。全员选择“再来一场”会将成功、失败计数归零。观战者不参与确认。',
         '历史硬币显示每个已完成轮次锁定的选择。房主可设为所有人可见、仅本人可见、全部隐藏；历史选择不能修改，也不计入结算。',
-        '观战者只能查看公共信息；在最终揭示前不能看到玩家手牌，也不能拿取或抢夺硬币。',
+        '点队友座位，能扔番茄、鸡蛋、拖鞋或倒一杯卡布奇诺。动作不影响牌局。',
+        '观战者能看全桌手牌和已翻开的公共牌，也能发消息。聊天栏会标注“观战”。观战者不能选币、投票或计分。',
+        '点击“邀请”可以分享入座链接和二维码。开局后只开放剩余的观战席。',
         '房间聊天对同桌所有玩家和观战者公开。可发送文字和 emoji；Enter 发送，Shift+Enter 换行。',
-        '当前版本中，开局后的玩家主动离开或掉线会结束房间，其他人返回主菜单。观战者离开不影响牌局。'
+        '开局后刷新或断线，牌桌暂停并保留座位 5 分钟。在原标签页恢复连接即可继续。超时或玩家主动确认离桌将结束房间。观战者离开不影响牌局。'
       ],note:'个人设置里的音效开关、各类音量、减少动态效果和演出速度只影响自己的观看体验，不改变游戏规则。'}
     ];
     const cardKey=c=>c.joker?`joker-${c.joker}`:`${c.rank}-${c.suit}`;
     const isChosen=(entry,card)=>entry.hand.cards.some(c=>cardKey(c)===cardKey(card));
     const cardHighlight=(hand,card)=>hand&&card&&Number.isInteger(hand.category)&&Highlights?Highlights.getHighlights(hand).find(item=>cardKey(item.card)===cardKey(card)):null;
-    const timings=()=>prefs.pace==='relaxed'?{select:3000,compare:5600,gap:1000,hold:1700}:{select:2300,compare:4300,gap:800,hold:1200};
+    const pacing={
+      fast:     {intro:150,light:160,select:700, verdict:330, compare:1100,gap:120,hold:250},
+      standard: {intro:300,light:350,select:1350,verdict:650, compare:2200,gap:200,hold:550},
+      relaxed:  {intro:450,light:550,select:2150,verdict:1050,compare:3550,gap:400,hold:950}
+    };
+    const timings=()=>pacing[prefs.pace]||pacing.standard;
+    let personalSkip=false;
+    function skipForMe(){
+      if(!revealing.value)return;
+      personalSkip=true;
+      for(const finish of [...comparisonWaiters])finish();
+    }
     const comparisonWaiters=new Set();
     const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-    const waitForComparison=ms=>state.comparisonSkip?Promise.resolve():new Promise(resolve=>{let timer;const finish=()=>{comparisonWaiters.delete(finish);clearTimeout(timer);resolve();};comparisonWaiters.add(finish);timer=setTimeout(finish,ms);});
+    const waitForComparison=ms=>personalSkip||state.comparisonSkip?Promise.resolve():new Promise(resolve=>{let timer;const finish=()=>{comparisonWaiters.delete(finish);clearTimeout(timer);resolve();};comparisonWaiters.add(finish);timer=setTimeout(finish,ms);});
     const live=epoch=>epoch===generation && inRoom.value;
     function notify(text,error=false){clearTimeout(noticeTimer);notice.value=text;noticeError.value=error;noticeTimer=setTimeout(()=>notice.value='',5000);}
     function unlock(){pending.value=false;pendingCommand=null;clearTimeout(pendingTimer);}
@@ -407,7 +459,12 @@
     }
     function volumePercent(key){return Math.round(clampVolume(prefs.volumes[key])*100);}
     function setVolume(key,value){prefs.volumes[key]=clampVolume(Number(value)/100,0);}
-    const resultKey=snapshot=>snapshot.result?JSON.stringify([snapshot.roomId||roomId.value,snapshot.successCount,snapshot.failureCount,snapshot.finalHands,snapshot.result]):'';
+    function resultKey(snapshot){
+      if(!snapshot.result)return '';
+      const room=snapshot.roomId||roomId.value;
+      if(snapshot.roundId)return room+'-'+snapshot.roundId;
+      return JSON.stringify([room,snapshot.successCount,snapshot.failureCount,snapshot.finalHands,snapshot.result]);
+    }
     function applyLiveSkip(){
       if(!liveSkipState||liveSkipState.key!==resultKey(state))return;
       state.comparisonSkipVotes=[...liveSkipState.votes];
@@ -439,7 +496,7 @@
       try { audioContext=new (window.AudioContext||window.webkitAudioContext)(); } catch { audioContext=null; }
       return audioContext;
     }
-    function primeTomatoSound(){
+    function primeSeatSounds(){
       if(!prefs.sound)return;
       ensureAudioContext();
       void tomatoSound.prime();
@@ -449,7 +506,7 @@
       try {
         ensureAudioContext();
         if(!audioContext)return;
-        if(audioContext.state==='suspended')audioContext.resume();
+        if(audioContext.state==='suspended')void audioContext.resume().catch(()=>{});
         const t=audioContext.currentTime, oscillator=audioContext.createOscillator(), gain=audioContext.createGain();
         oscillator.type=kind==='card'?'sine':'triangle';oscillator.frequency.setValueAtTime(kind==='coin'?900:kind==='win'?660:350,t);
         oscillator.frequency.exponentialRampToValueAtTime(kind==='win'?880:240,t+.18);
@@ -460,14 +517,14 @@
       } catch { /* Unsupported audio must never block game input. */ }
     }
     function previewSound(kind='coin'){
-      if(kind==='throw'){primeTomatoSound();tomatoSound.playThrow();return;}
-      if(kind==='impact'){primeTomatoSound();tomatoSound.playImpact();return;}
+      if(kind==='throw'){primeSeatSounds();tomatoSound.playThrow();return;}
+      if(kind==='impact'){primeSeatSounds();tomatoSound.playImpact();return;}
       tone(kind);
     }
     function openPanel(which){closeSeatActions();chat.closeChat();if(panel.value==='mark')marks.closeMark();focusBeforePanel=document.activeElement;panel.value=which;notice.value='';if(which==='rules')ruleStep.value=0;if(which==='create')syncSeriesLengthControls();nextTick(()=>document.querySelector('.modal input,.modal .modal-close')?.focus());tone('card');}
     function prepareRoomSettings(){
       if(!isHost.value)return;
-      if(!roomSettingsEditable.value){notify('本局进行中，结算后可以修改房间设置',true);return;}
+      if(!roomSettingsEditable.value){notify(paused.value?'等待玩家重新连接后再修改':'本局进行中，结算后可以修改房间设置',true);return;}
       syncRoomSettingsFromState();openPanel('room-settings');
     }
     function saveRoomSettings(){
@@ -487,8 +544,15 @@
         event.preventDefault();goRulePage(ruleStep.value+(['ArrowLeft','ArrowUp','PageUp'].includes(event.key)?-1:1));
       }
     }
-    function trapFocus(event){if(event.key==='Escape'){closeSeatActions();chat.closeChat();if(inspectedComparison.value){event.preventDefault();closeComparisonDetail();return;}}if(!panel.value||event.key!=='Tab')return;const elements=[...document.querySelectorAll('.modal button:not(:disabled),.modal input,.modal select,.modal textarea')];const first=elements[0],last=elements.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}}
-    function resize(){scale.value=Math.min((window.innerWidth-12)/1200,(window.innerHeight-12)/760);fullscreen.value=Boolean(document.fullscreenElement);hideHonorTip();}
+    function trapFocus(event){if(event.key==='Escape'){closeSeatActions();chat.closeChat();if(inspectedComparison.value){event.preventDefault();closeComparisonDetail();return;}}if(!panel.value||event.key!=='Tab')return;const elements=[...document.querySelectorAll('.modal button:not(:disabled),.modal input,.modal select,.modal textarea,.modal [tabindex="0"]')];const first=elements[0],last=elements.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}}
+    function resize(){
+      const w=window.innerWidth, h=window.innerHeight;
+      portrait.value=w<h;
+      const [width,height]=portrait.value?[520,1000]:[1200,760];
+      scale.value=Math.min((w-12)/width,(h-12)/height);
+      fullscreen.value=Boolean(document.fullscreenElement);
+      hideHonorTip();
+    }
     async function toggleFullscreen(){try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();resize();}catch{notify('当前浏览器不支持全屏',true);}}
     function copyRoomLegacy(text){
       // HTTP origins do not expose Clipboard API. Keep this path synchronous
@@ -515,19 +579,92 @@
         } catch { /* Focus restoration is best effort and cannot undo a copy. */ }
       }
     }
-    async function copyRoom(){
-      const code=roomId.value;
-      if(!code)return;
+    async function copyText(code){
+      if(!code)return false;
       let copied=false;
       if(window.isSecureContext&&typeof navigator.clipboard?.writeText==='function'){
         try {await navigator.clipboard.writeText(code);copied=true;}catch{/* Try the click-based fallback below. */}
       }
-      if(!copied)copied=copyRoomLegacy(code);
-      if(copied)notify('房间号已复制');
+      return copied||copyRoomLegacy(code);
+    }
+    async function copyInvite(){
+      if(await copyText(extras.inviteURL))notify('邀请链接已复制');
+      else {
+        document.querySelector('.invite-url')?.select();
+        notify('请手动复制已选中的链接',true);
+      }
+    }
+    async function copyRoom(){
+      const code=roomId.value;
+      if(!code)return;
+      if(await copyText(code))notify('房间号已复制');
       else notify(`无法自动复制，请手动复制房间号：${code}`,true);
+    }
+    function saveSeat(value) {
+      seat=value;
+      try {
+        if(value)sessionStorage.setItem(seatStorageKey,JSON.stringify(value));
+        else sessionStorage.removeItem(seatStorageKey);
+      } catch { /* An open tab can still reconnect without storage. */ }
+    }
+    function updateOffline(players=[]) {
+      clearTimeout(offlineTimer);
+      offlinePlayers.value=players;
+      if(!players.length){offlineSeconds.value=0;return;}
+      const until=Date.now()+Math.min(...players.map(player=>player.remainingMs));
+      const tick=()=>{
+        offlineSeconds.value=Math.max(0,Math.ceil((until-Date.now())/1000));
+        if(offlineSeconds.value)offlineTimer=setTimeout(tick,1000);
+      };
+      tick();
+    }
+    function restoreSeat() {
+      let cached;
+      try { cached=JSON.parse(sessionStorage.getItem(seatStorageKey)); } catch { return; }
+      if(!cached?.roomId||!cached.playerId||!cached.resumeToken)return;
+      seat={roomId:cached.roomId,playerId:cached.playerId,resumeToken:cached.resumeToken};
+      reconnecting.value=true;
+      connectAndSend({type:'RESUME_ROOM',...seat});
+    }
+    function openInvitation() {
+      if(seat||!window.location?.href)return;
+      const invite=window.RoundTools.readInvitation(window.location.href);
+      if(!invite)return;
+      joinCode.value=invite.roomId;
+      joinRole.value=invite.role;
+      openPanel('join');
+      const clean=new URL(window.location.href);
+      clean.searchParams.delete('room');
+      clean.searchParams.delete('role');
+      window.history.replaceState(window.history.state,'',clean);
+    }
+    function retrySeat() {
+      if(!seat)return;
+      clearTimeout(retryTimer);
+      reconnecting.value=true;
+      const delay=Math.min(5000,500*2**Math.min(retries++,4));
+      retryTimer=setTimeout(()=>{if(seat)connectAndSend({type:'RESUME_ROOM',...seat});},delay);
+    }
+    function stopPresentation() {
+      generation++;
+      for(const finish of [...comparisonWaiters])finish();
+      activeFlights.forEach(el=>el.remove());
+      document.querySelectorAll('.flight-hidden').forEach(el=>el.classList.remove('flight-hidden'));
+      activeFlights.clear();coinFlights.clear();animatingCoins.value=new Set();
+      unlock();clearPendingCoins();busy.value=false;queue=Promise.resolve();
+      personalSkip=false;lastReadyRound=0;lastResultKey='';receivedResultKey='';liveSkipState=null;
+      retiredResultKeys.clear();
+    }
+    function announceReady() {
+      if(role.value!=='PLAYER'||!state.roundId||state.roundId===lastReadyRound||
+         !COIN_PHASES.includes(state.phase)||busy.value||!connected.value||socket?.readyState!==WebSocket.OPEN)return;
+      lastReadyRound=state.roundId;
+      socket.send(JSON.stringify({type:'ROUND_READY',roomId:roomId.value,roundId:state.roundId}));
     }
     function resetRoom(text='',options={}){
       if(!options.keepMarks)marks.resetRoom();
+      marksLocked.value=false;
+      extras.reset(options.keepSeat);
       chat.resetChat();
       tomato.reset();
       tomatoSound.reset();
@@ -535,8 +672,11 @@
       closeSeatActions();
       hideHonorTip();
       completedComparisonCount.value=0;closeComparisonDetail();
-      generation++;activeFlights.forEach(el=>el.remove());activeFlights.clear();coinFlights.clear();animatingCoins.value=new Set();unlock();clearPendingCoins();busy.value=false;inRoom.value=false;panel.value=null;presentation.value='idle';lastResultKey='';queue=Promise.resolve();Object.assign(state,freshState());roomId.value='';
-      receivedResultKey='';liveSkipState=null;retiredResultKeys.clear();for(const finish of [...comparisonWaiters])finish();
+      stopPresentation();updateOffline();clearTimeout(retryTimer);retries=0;
+      reconnecting.value=false;socketSerial++;
+      if(!options.keepSeat)saveSeat(null);
+      inRoom.value=false;panel.value=null;presentation.value='idle';
+      Object.assign(state,freshState());roomId.value='';
       if(socket){socket.onclose=null;socket.close();socket=null;}connected.value=false;
       if(text)notify(text);
     }
@@ -555,34 +695,66 @@
       } else {
         pending.value=true;pendingCommand=type;pendingTimer=setTimeout(()=>{unlock();notify('操作等待超时，请检查连接',true);},8000);
       }
+      if(coinMove)extra={...extra,roundId:state.roundId};
+      if(type==='LEAVE_ROOM')saveSeat(null);
       socket.send(JSON.stringify({type,roomId:roomId.value,...extra}));
     }
     function connectAndSend(payload){
       if(pending.value)return;
-      const nickname=name.value.trim();if(!nickname){notify('请先取一个昵称',true);return;}
+      const resuming=payload.type==='RESUME_ROOM';
+      const nickname=resuming?payload.playerId:name.value.trim();if(!nickname){notify('请先取一个昵称',true);return;}
       playerId.value=nickname;role.value=payload.role || 'PLAYER';pending.value=true;const serial=++socketSerial;
       if(socket){socket.onclose=null;socket.close();}
       const ws=new WebSocket(`${location.protocol==='https:'?'wss:':'ws:'}//${location.host}`);socket=ws;
-      pendingTimer=setTimeout(()=>{unlock();ws.close();notify('连接超时，请稍后再试',true);},8000);
-      ws.onopen=()=>{if(serial!==socketSerial)return;connected.value=true;ws.send(JSON.stringify({...payload,playerId:nickname}));};
+      pendingTimer=setTimeout(()=>{
+        if(serial!==socketSerial)return;
+        unlock();ws.close();
+        if(!resuming)notify('连接超时，请稍后再试',true);
+      },8000);
+      ws.onopen=()=>{if(serial!==socketSerial)return;connected.value=!resuming;ws.send(JSON.stringify({...payload,playerId:nickname}));};
       ws.onmessage=event=>{
         if(serial!==socketSerial)return;
         let msg;try{msg=JSON.parse(event.data);}catch{return;}
+        if(msg.type==='RESUME_REJECTED'||msg.type==='SESSION_REPLACED'){
+          resetRoom(msg.type==='SESSION_REPLACED'?'座位已在其他标签页恢复':'座位已过期或房间已结束',{keepMarks:msg.type==='SESSION_REPLACED'});
+          return;
+        }
+        if(msg.type==='LAST_HAND'){extras.acceptReplay(msg);return;}
         if(msg.type==='CHAT_MESSAGE'||msg.type==='CHAT_ERROR'){chat.handleChatMessage(msg);return;}
-        if(msg.type==='TOMATO_THROW'){tomato.handleTomatoMessage(msg);return;}
-        if(msg.type==='TOMATO_ERROR'){notify(msg.message||'番茄动作未发送',true);return;}
+        if(msg.type==='TOMATO_THROW'||msg.type==='SEAT_ACTION'){tomato.handleAction(msg);return;}
+        if(msg.type==='TOMATO_ERROR'||msg.type==='SEAT_ACTION_ERROR'){notify(msg.message||'互动未发送',true);return;}
         if(msg.type==='ERROR'){unlock();clearPendingCoins();notify(translateError(msg.message),true);return;}
-        if(msg.type==='ROOM_LEFT'||msg.type==='ROOM_ENDED'){resetRoom(msg.reason==='PLAYER_DISCONNECTED'?'有玩家断开连接，这桌已结束':'已回到主菜单');return;}
-        if(msg.type==='ROOM_OPTIONS_UPDATED')notify('房间设置已更新');
+        if(msg.type==='ROOM_LEFT'||msg.type==='ROOM_ENDED'){resetRoom(({RECONNECT_TIMEOUT:'有玩家未能在 5 分钟内重连，房间已结束',PLAYER_LEFT:'有玩家主动离桌，房间已结束',SERVER_CLOSED:'服务器已关闭，房间已结束'})[msg.reason]||'已回到主菜单');return;}
+        if(msg.type==='ROOM_OPTIONS_UPDATED')notify(msg.state?.result?'新规则从下次发牌生效，请重新确认':'房间设置已更新');
         if(msg.state){
+          if(msg.resumeToken&&role.value==='PLAYER'){
+            saveSeat({roomId:msg.state.roomId,playerId:nickname,resumeToken:msg.resumeToken});
+          }
+          if(msg.type==='ROOM_RESUMED'){
+            retries=0;reconnecting.value=false;connected.value=true;unlock();
+            notify('已回到原牌桌');
+          }
+          updateOffline(msg.state.offlinePlayers);
           // A vote is live room metadata, not another queued animation step.
           // Update its count immediately even while playReveal is awaiting.
           if(!receiveSkipState(msg.state))return;
+          if(msg.state.result&&!marksLocked.value){
+            marksLocked.value=true;
+            if(['mark','replay'].includes(panel.value))closePanel();
+          }
           if(!inRoom.value){inRoom.value=true;panel.value=null;}roomId.value=msg.state.roomId || msg.roomId;chat.handleChatMessage(msg);const epoch=generation;queue=queue.then(()=>present(msg,epoch)).catch(error=>{busy.value=false;unlock();clearPendingCoins();notify('牌桌更新遇到问题，请重新入座',true);console.error(error);});
         }
       };
-      ws.onerror=()=>{unlock();notify('暂时连接不上牌桌，请稍后重试',true);};
-      ws.onclose=()=>{if(serial!==socketSerial)return;connected.value=false;unlock();if(inRoom.value)notify('连接已断开，可从右上角返回主菜单',true);};
+      ws.onerror=()=>{if(serial===socketSerial&&!resuming){unlock();notify('暂时连接不上牌桌，请稍后重试',true);}};
+      ws.onclose=()=>{
+        if(serial!==socketSerial)return;
+        connected.value=false;unlock();
+        if(seat){
+          resetMatchPointCues();stopPresentation();closeComparisonDetail();closeSeatActions();panel.value=null;
+          retrySeat();return;
+        }
+        if(inRoom.value)resetRoom('连接断开，请重新入座');
+      };
     }
     function translateError(text){return ({'Room not found':'没有找到这个房间，请核对房间号','Game already started':'这桌已开局，可以选择观战','Spectator positions are full':'观战席已满','Player positions are full':'这桌已经坐满了，可以选择观战','Player already owns a coin':'先归还自己的硬币，再取公共硬币','Only host can start':'等待房主开始','At least two players are required':'还需要一位朋友入座','Player name is already in use':'这个昵称已被使用，请换一个','Coin selection is closed':'这一轮已经结束，请等待下一阶段','Invalid source player':'这枚硬币刚被拿走，请重新选择','Room options can only be changed between hands':'本局进行中，结算后可以修改房间设置','Series length can only change between series':'场次长度需要等整场结束后再改'})[text] || (/[\u4e00-\u9fff]/.test(text)?text:'操作未完成，请检查当前牌局状态。');}
     function createRoom(){applyCustomSeriesLength();tone('card');connectAndSend({type:'CREATE_ROOM',options:{...roomSettings}});}
@@ -590,7 +762,7 @@
     function requestLeave(){openPanel('leave');}
     function addBot(){if(canAddBot.value)command('ADD_BOT');}
     function removeBot(botId){if(isHost.value&&state.phase==='WAITING')command('REMOVE_BOT',{botId});}
-    function leaveRoom(){if(!connected.value){resetRoom();return;}command('LEAVE_ROOM');}
+    function leaveRoom(){if(!connected.value){resetRoom('已停止自动重连');return;}command('LEAVE_ROOM');}
     function takeCoin(coin){if(canTakeCoin.value&&!coinLocked(coin))command('MOVE_COIN',{coin});}
     function returnCoin(coin){if(canAct.value&&!coinLocked(coin))command('RETURN_COIN',{coin});}
     function stealCoin(coin,id){if(canAct.value&&!coinLocked(coin))command('MOVE_COIN',{coin,fromPlayerId:id});}
@@ -636,6 +808,16 @@
       if(!live(epoch))return;
       const next=msg.state,oldPhase=state.phase,stageChange=oldPhase!==next.phase;
       if(next.result&&retiredResultKeys.has(resultKey(next)))return;
+      if(msg.type==='ROOM_RESUMED'){
+        Object.assign(state,next);
+        marksLocked.value=Boolean(next.result);
+        extras.sync(next,true);
+        if(next.result){lastResultKey=resultKey(next);reviewIndex.value=0;finishReveal();}
+        else {presentation.value='idle';completedComparisonCount.value=0;summaryIndex.value=0;recoverDealMusic();}
+        await nextTick();
+        if(live(epoch))announceReady();
+        return;
+      }
       const before=captureCoins();
       // Capture the source before the snapshot changes the DOM. Stage changes
       // still use the blocking all-coin animation below so the final coin
@@ -647,17 +829,22 @@
       // The final coin must reach its player before a reset/reveal replaces the table.
       if(msg.coinAction&&stageChange&&COIN_PHASES.includes(oldPhase)){
         if(coinFlights.size)await Promise.all([...coinFlights.values()]);
+        if(!live(epoch))return;
         const action=msg.coinAction;
         state.players=state.players.map(p=>({...p,currentCoin:p.id===action.toPlayerId?action.coin:p.currentCoin===action.coin?null:p.currentCoin}));
-        await animateMoves(before,epoch);tone('coin');await sleep(timings().hold);if(!live(epoch))return;
+        await animateMoves(before,epoch);if(!live(epoch))return;
+        tone('coin');await sleep(timings().hold);if(!live(epoch))return;
       }
       const newHand=next.phase==='ROUND_1_COINS'&&oldPhase!==next.phase;
       const incoming=liveSkipState?.key===resultKey(next)?{...next,comparisonSkip:liveSkipState.completed,comparisonSkipVotes:[...liveSkipState.votes]}:next;
+      if(newHand&&['invite','replay','best'].includes(panel.value))closePanel();
       Object.assign(state,incoming);applyLiveSkip();
+      if(newHand)marksLocked.value=false;
+      extras.sync(next,false);
       if(msg.coinAction?.coin!=null)unlockCoin(msg.coinAction.coin);
       if(stageChange||next.result)clearPendingCoins();
       if(!['MOVE_COIN','RETURN_COIN'].includes(pendingCommand))unlock();
-      if(!next.result){lastResultKey='';summaryIndex.value=0;completedComparisonCount.value=0;closeComparisonDetail();}
+      if(!next.result){personalSkip=false;lastResultKey='';summaryIndex.value=0;completedComparisonCount.value=0;closeComparisonDetail();}
       // Every deciding hand evaluates the score again and restarts its cue from
       // the beginning: a tied match point, a win point or a loss point.
       if(newHand){
@@ -666,53 +853,67 @@
         await nextTick();tone('card');await sleep(prefs.reducedMotion?300:1600);
       }
       else if(movingAction){tone('coin');void startCoinFlight(movingAction.coin,movingFrom,epoch);}
-      else if(stageChange&&!next.result&&COIN_PHASES.includes(next.phase)){tone('card');await sleep(prefs.reducedMotion?300:1450);}
+      else if(stageChange&&!next.result&&COIN_PHASES.includes(next.phase)){
+        // A spectator can arrive after the initial deal.
+        if(oldPhase==='WAITING')recoverDealMusic();
+        tone('card');await sleep(prefs.reducedMotion?300:1450);
+      }
       if(!live(epoch))return;
       if(next.result){
         const key=resultKey(next);
         if(key!==lastResultKey){lastResultKey=key;await playReveal(epoch);}
       } else presentation.value='idle';
-      if(live(epoch)&&tableBusy)busy.value=false;
+      if(live(epoch)&&tableBusy){
+        busy.value=false;
+        await nextTick();
+        if(live(epoch))announceReady();
+      }
     }
     function finishReveal(){
       completedComparisonCount.value=state.result?.comparisons.length || 0;
       if(state.phase==='GAME_OVER')seriesTableMode.value='series';
+      summaryIndex.value=Math.max(0,sortedFinalHands.value.findIndex(entry=>entry.playerId===playerId.value));
       presentation.value='summary';tone(state.result?.success?'win':'card');
-      // Cues are chosen only when the next hand is dealt; a finished series
-      // still fades anything that is playing.
-      if(state.phase==='GAME_OVER')stopMatchPointCues();
+      // Never carry a song or a rejected autoplay request into the summary.
+      stopMatchPointCues();
     }
     async function playReveal(epoch){
-      completedComparisonCount.value=0;closeComparisonDetail();
-      if(state.comparisonSkip){finishReveal();return;}
-      presentation.value='hold';await waitForComparison(650);if(!live(epoch))return;
-      if(state.comparisonSkip){finishReveal();return;}
-      for(let i=0;i<sortedFinalHands.value.length;i++){
-        revealIndex.value=i;selectionLit.value=false;presentation.value='select';tone('card');await waitForComparison(800);if(!live(epoch))return;
-        if(state.comparisonSkip){finishReveal();return;}
-        selectionLit.value=true;await waitForComparison(timings().select-800);if(!live(epoch))return;
-        if(state.comparisonSkip){finishReveal();return;}
-        presentation.value='gap';await waitForComparison(500);if(!live(epoch))return;
-        if(state.comparisonSkip){finishReveal();return;}
+      completedComparisonCount.value=0;reviewIndex.value=0;closeComparisonDetail();
+      personalSkip=false;
+      const interrupted=()=>!live(epoch)||personalSkip||state.comparisonSkip;
+      const pace=timings();
+      if(!interrupted()){
+        presentation.value='hold';
+        await waitForComparison(pace.intro);
       }
-      for(let i=0;i<(state.result?.comparisons.length || 0);i++){
-        if(state.comparisonSkip)break;
-        compareIndex.value=i;verdictVisible.value=false;presentation.value='compare';await waitForComparison(1700);if(!live(epoch))return;
-        if(state.comparisonSkip)break;
-        verdictVisible.value=true;tone(comparison.value.passed?'win':'card');await waitForComparison(timings().compare-1700);if(!live(epoch))return;
-        if(state.comparisonSkip)break;
+      for(let i=0;i<sortedFinalHands.value.length&&!interrupted();i++){
+        revealIndex.value=i;selectionLit.value=false;presentation.value='select';tone('card');
+        await waitForComparison(pace.light);
+        if(interrupted())break;
+        selectionLit.value=true;
+        await waitForComparison(pace.select-pace.light);
+        if(interrupted())break;
+        presentation.value='gap';await waitForComparison(pace.gap);
+      }
+      for(let i=0;i<(state.result?.comparisons.length||0)&&!interrupted();i++){
+        compareIndex.value=i;verdictVisible.value=false;presentation.value='compare';
+        await waitForComparison(pace.verdict);
+        if(interrupted())break;
+        verdictVisible.value=true;tone(comparison.value.passed?'win':'card');
+        await waitForComparison(pace.compare-pace.verdict);
+        if(interrupted())break;
         completedComparisonCount.value=i+1;
-        presentation.value='gap';await waitForComparison(timings().gap);if(!live(epoch))return;
+        presentation.value='gap';await waitForComparison(pace.gap);
       }
-      if(state.comparisonSkip){finishReveal();return;}
-      finishReveal();
+      if(live(epoch))finishReveal();
     }
     async function replayReveal(){if(busy.value)return;busy.value=true;const epoch=generation;await playReveal(epoch);if(live(epoch))busy.value=false;}
     watch([prefs,name],()=>{try{localStorage.setItem('poker.preferences.v2',JSON.stringify({...prefs,name:name.value,musicDefaultVersion:2}));}catch{}},{deep:true});
     watch(()=>prefs.sound,enabled=>{
-      if(!enabled){tomatoSound.reset();stopMatchPointCues();return;}
+      if(!enabled){tomatoSound.reset();resetMatchPointCues();return;}
       ensureAudioContext();
       void tomatoSound.preload();
+      recoverDealMusic();
     },{immediate:true});
     watch([()=>prefs.volumes.master,()=>prefs.volumes.music],()=>{for(const player of Object.values(cuePlayers))player.refreshVolume();});
     // Warm the cue that applies to the current score so the next deciding hand
@@ -726,11 +927,38 @@
     watch(seriesTableMode,hideHonorTip);
     watch(presentation,hideHonorTip);
     watch(()=>state.options,()=>{if(panel.value==='room-settings'||!inRoom.value)syncRoomSettingsFromState();},{deep:true});
-    onMounted(()=>{resize();chat.loadChatStickers();window.addEventListener('resize',resize);document.addEventListener('fullscreenchange',resize);document.addEventListener('keydown',trapFocus);document.addEventListener('pointerdown',dismissTableOverlays,true);document.addEventListener('click',dismissTableOverlays,true);document.addEventListener('pointerup',unlockMatchPointCues,true);document.addEventListener('click',unlockMatchPointCues);document.addEventListener('change',unlockMatchPointCues);document.addEventListener('keydown',unlockMatchPointCues,true);document.getElementById('boot-status').hidden=true;});
-    onBeforeUnmount(()=>{resetRoom('',{keepMarks:true});window.removeEventListener('resize',resize);document.removeEventListener('keydown',trapFocus);document.removeEventListener('fullscreenchange',resize);document.removeEventListener('pointerdown',dismissTableOverlays,true);document.removeEventListener('click',dismissTableOverlays,true);document.removeEventListener('pointerup',unlockMatchPointCues,true);document.removeEventListener('click',unlockMatchPointCues);document.removeEventListener('change',unlockMatchPointCues);document.removeEventListener('keydown',unlockMatchPointCues,true);});
-  return {inRoom,panel,panelTitle,ruleStep,rulePages,goRulePage,ruleKey,prefs,roomSettings,seriesLengthPreset,customSeriesLength,seriesLengthPresets:SERIES_PRESETS,applySeriesLengthPreset,applyCustomSeriesLength,volumePercent,setVolume,name,joinCode,joinRole,playerId,role,roomId,connected,pending,busy,pendingCoins,coinLocked,fullscreen,state,scale,presentation,revealIndex,selectionLit,revealEntry,compareIndex,comparison,compareEntries,comparisonSymbol,verdictVisible,summaryIndex,summaryEntry,sortedFinalHands,denseSettlement,seriesHistory,seriesRows,lifetimeRows,podiumRows,restRows,seriesTableMode,honorTip,showHonorTip,hideHonorTip,comparisonSteps,completedComparisonCount,inspectedComparison,comparisonDetail,activeSettlementPlayers,comparisonHover,comparisonFocus,comparisonPinned,toggleComparisonDetail,hoverComparison,keepComparisonDetail,leaveComparisonDetail,closeComparisonDetail,showFinalTable,showSettlementSummary,finalHandFor,opponentHoleCard,displayedSuccessCount,displayedFailureCount,seriesLength,compactScorePips,roomSettingsEditable,canEditSeriesLength,roomSettingsHint,matchPointCue,playMatchPointCue,showSkipComparison,canSkipComparison,hasSkippedComparison,requestComparisonSkip,opponents,maxPlayers,emptySeatCount,compactSeats,bots,canAddBot,addBot,removeBot,myCoin,canAct,canTakeCoin,canSendTomato,activeSeatAction,toggleSeatActions,closeSeatActions,sendTomatoAndClose,availableCoins,communitySlots,handCount,historyLabel,confirmed,isHost,isResult,phases,phaseIndex,notice,noticeError,heroCards,openPanel,prepareRoomSettings,saveRoomSettings,closePanel,previewSound,toggleFullscreen,copyRoom,createRoom,joinRoom,command,requestLeave,leaveRoom,takeCoin,returnCoin,stealCoin,replayReveal,isChosen,cardHighlight,sendTomato:tomato.sendTomato,tomatoFlights:tomato.tomatoFlights,...marks,canOpenSeatActions,openMark,saveMark,clearMark,privateGuessCards,privateGuessVisible,...chat,...Art};
+    onMounted(()=>{resize();restoreSeat();openInvitation();chat.loadChatStickers();window.addEventListener('resize',resize);document.addEventListener('fullscreenchange',resize);document.addEventListener('keydown',trapFocus);document.addEventListener('pointerdown',dismissTableOverlays,true);document.addEventListener('click',dismissTableOverlays,true);document.addEventListener('pointerup',unlockGameAudio,true);document.addEventListener('click',unlockGameAudio);document.addEventListener('change',unlockGameAudio);document.addEventListener('keydown',unlockGameAudio,true);document.getElementById('boot-status').hidden=true;});
+    onBeforeUnmount(()=>{resetRoom('',{keepMarks:true,keepSeat:true});window.removeEventListener('resize',resize);document.removeEventListener('keydown',trapFocus);document.removeEventListener('fullscreenchange',resize);document.removeEventListener('pointerdown',dismissTableOverlays,true);document.removeEventListener('click',dismissTableOverlays,true);document.removeEventListener('pointerup',unlockGameAudio,true);document.removeEventListener('click',unlockGameAudio);document.removeEventListener('change',unlockGameAudio);document.removeEventListener('keydown',unlockGameAudio,true);});
+  return {extras,copyInvite,inRoom,portrait,revealing,skipForMe,pairSummary,reviewedStep,reviewIndex,reviewSteps,reviewStep,reviewDetail,actualOrder,currentDetail,changeReview,paused,reconnecting,offlinePlayers,offlineSeconds,panel,panelTitle,ruleStep,rulePages,goRulePage,ruleKey,prefs,roomSettings,seriesLengthPreset,customSeriesLength,seriesLengthPresets:SERIES_PRESETS,applySeriesLengthPreset,applyCustomSeriesLength,volumePercent,setVolume,name,joinCode,joinRole,playerId,role,roomId,connected,pending,busy,pendingCoins,coinLocked,fullscreen,state,scale,presentation,revealIndex,selectionLit,revealEntry,compareIndex,comparison,verdictVisible,summaryIndex,summaryEntry,sortedFinalHands,denseSettlement,seriesHistory,seriesRows,lifetimeRows,podiumRows,restRows,seriesTableMode,honorTip,showHonorTip,hideHonorTip,comparisonSteps,completedComparisonCount,inspectedComparison,comparisonDetail,activeSettlementPlayers,comparisonHover,comparisonFocus,comparisonPinned,toggleComparisonDetail,hoverComparison,keepComparisonDetail,leaveComparisonDetail,closeComparisonDetail,showFinalTable,showSettlementSummary,finalHandFor,opponentHoleCard,displayedSuccessCount,displayedFailureCount,seriesLength,compactScorePips,roomSettingsEditable,canEditSeriesLength,roomSettingsHint,matchPointCue,playMatchPointCue,showSkipComparison,canSkipComparison,hasSkippedComparison,requestComparisonSkip,opponents,maxPlayers,emptySeatCount,compactSeats,bots,canAddBot,addBot,removeBot,myCoin,canAct,canTakeCoin,canSendTomato:canOpenSeatActions,activeSeatAction,toggleSeatActions,closeSeatActions,seatEffects,sendSeatEffect,availableCoins,communitySlots,handCount,historyLabel,confirmed,isHost,isResult,phases,phaseIndex,notice,noticeError,heroCards,openPanel,prepareRoomSettings,saveRoomSettings,closePanel,previewSound,toggleFullscreen,copyRoom,createRoom,joinRoom,command,requestLeave,leaveRoom,takeCoin,returnCoin,stealCoin,replayReveal,isChosen,cardHighlight,sendTomato:tomato.sendTomato,tomatoFlights:tomato.tomatoFlights,...marks,resetRoom,canOpenSeatActions,openMark,saveMark,clearMark,privateGuessCards,privateGuessVisible,...chat,...Art};
   }});
   app.component('chat-bubble',{props:['message','sticker','showAuthor'],template:`<transition name="chat-bubble" mode="out-in"><div v-if="message" :key="message.id" class="chat-bubble" :class="{sticker:Boolean(sticker)}" :data-speaker="message.playerId" :data-message-id="message.id" :aria-label="message.playerId+'的聊天气泡'"><small v-if="showAuthor" class="chat-bubble-author">{{message.playerId}} · 观战</small><p v-if="message.kind==='text'" class="chat-bubble-text">{{message.text}}</p><img v-else-if="sticker" class="chat-bubble-sticker" :src="sticker.src" :alt="sticker.label"><p v-else class="chat-bubble-text">表情包暂不可用</p></div></transition>`});
+  // One comparison view for the live reveal, the result strip and the enlarged review.
+  app.component('hand-comparison',{
+    props:{detail:Object, revealed:{type:Boolean,default:true}},
+    setup(){return {art:Art};},
+    template:`<span v-if="detail?.sides" class="hand-comparison" role="group"
+      :class="{resolved:revealed,correct:revealed&&detail.passed,incorrect:revealed&&!detail.passed,tied:revealed&&detail.tie}"
+      :aria-label="revealed?detail.reason:'比较中'">
+      <span v-for="(side,i) in detail.sides" :key="side.entry.playerId" class="pair-side">
+        <span class="pair-head">
+          <img :src="art.coinImage(side.entry.coin)" :alt="'硬币 '+side.entry.coin">
+          <span class="pair-name">{{side.entry.playerId}}</span>
+          <span class="pair-type">{{side.entry.hand.categoryName}}</span>
+        </span>
+        <span class="pair-cards">
+          <playing-card v-for="item in side.cards" :key="art.cardText(item.card)" :card="item.card"
+            :data-rank="revealed&&item.decisive&&!detail.tie?item.rankLabel:null"
+            :class="{decisive:revealed&&item.decisive}"></playing-card>
+        </span>
+      </span>
+      <span class="pair-relation" aria-hidden="true">
+        <img :src="art.coinImage(detail.left.coin)" alt="">
+        <b>{{revealed?detail.symbol:'⋯'}}</b>
+        <img :src="art.coinImage(detail.right.coin)" alt="">
+        <i v-if="revealed">{{detail.passed?'✓':'×'}}</i>
+      </span>
+    </span>`
+  });
   app.component('playing-card',{props:['card','highlight'],template:`<span class="playing-card" :class="['playing-card',cardClasses]" :aria-label="card?art.cardText(card):'牌背'"><span class="flip-inner"><span class="card-back"><img :src="art.cardBack" alt=""></span><span class="card-front"><img v-if="card" :src="art.cardImage(card)" :alt="art.cardText(card)"></span></span></span>`,setup(props){const cardClasses=computed(()=>({ 'is-face':Boolean(props.card), 'hand-highlight':Boolean(props.highlight?.meta?.primary), 'hand-kicker':Boolean(props.highlight?.meta?.kicker), ['highlight-'+(props.highlight?.meta?.role||'none')]:Boolean(props.highlight) }));return {art:Art,cardClasses};}});
   app.config.errorHandler=error=>{console.error(error);const boot=document.getElementById('boot-status');if(boot&&!boot.hidden)boot.textContent='牌桌未能加载，请刷新页面。';};
   app.mount('#app');

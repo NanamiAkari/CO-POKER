@@ -1,0 +1,143 @@
+/* Portrait tables use the same controls and coin anchors as landscape. */
+.game-canvas.portrait { width: 520px; height: 1000px; }
+.portrait .table-topbar { inset: 13px 15px auto; }
+.portrait .table-topbar .brand, .portrait .deck { display: none; }
+.portrait .room-tag { height: 54px; font-size: 19px; }
+.portrait .icon-button { width: 54px; height: 54px; font-size: 22px; }
+.portrait .table-rim { inset: 336px 4px 216px; border-radius: 76px; }
+.portrait .table-felt { inset: 10px; border-radius: 65px; }
+.portrait .table-felt::after { inset: 8px; border-radius: 58px; }
+.portrait .opponents {
+  inset: 78px 10px auto;
+  height: 264px;
+  flex-wrap: wrap;
+  align-content: center;
+  gap: 8px;
+}
+.portrait .opponents .seat { flex: 0 0 118px; height: 126px; }
+.portrait .opponents .seat-action-target { min-height: 90px; }
+.portrait .opponents .seat-name { margin: 0 0 5px; padding: 1px; font-size: 16px; }
+.portrait .opponents .avatar { display: none; }
+.portrait .opponents .seat-cards { height: 61px; }
+.portrait .opponents .seat-cards .playing-card { width: 44px; height: 62px; margin: 0 -8px; }
+.portrait .opponents .seat-coin { top: 69px; right: 0; width: 56px; height: 56px; }
+.portrait .opponents .seat-coin .coin-button { width: 56px; height: 56px; }
+.portrait .opponents .history-coins { position: absolute; left: 1px; top: 90px; gap: 1px; width: 64px; }
+.portrait .opponents .history-coins img { width: 19px; height: 19px; }
+.portrait .opponents .seat-action-menu { top: 86px; min-width: 119px; }
+.portrait .seat-action-item { min-height: 49px; font-size: 15px; padding: 6px; }
+.portrait .lobby-center { inset: 365px 32px auto; }
+.portrait .lobby-center h2 { margin-bottom: 14px; }
+.portrait .rule-chips { gap: 7px; margin-bottom: 14px; }
+.portrait .rule-chips span { font-size: 15px; }
+.portrait .lobby-center .gold-button { min-height: 60px; font-size: 20px; }
+.portrait .lobby-center p { font-size: 16px; margin: 12px 0 0; }
+.portrait .bot-controls { flex-wrap: wrap; width: 100%; }
+.portrait .bot-controls button { min-height: 39px; font-size: 15px; }
+.portrait .board { top: 378px; left: 0; width: 100%; gap: 8px; }
+.portrait .board .playing-card { width: 84px; height: 118px; }
+.portrait .phase-breath { top: 503px; left: 0; right: 0; }
+.portrait .phase-track { top: 530px; left: 0; right: 0; }
+.portrait .phase-dot { width: 13px; height: 13px; }
+.portrait .coin-tray { inset: 559px 42px auto; height: 150px; align-content: center; flex-wrap: wrap; gap: 12px; }
+.portrait .coin-tray.compact { left: 90px; right: 90px; }
+.portrait .coin-tray .coin-button,.portrait .own-tray .coin-button { width: 68px; height: 68px; }
+.portrait .self-zone { left: 6px; right: 6px; bottom: 102px; height: 166px; gap: 66px; }
+.portrait .self-hand { padding-bottom: 34px; }
+.portrait .self-name { font-size: 16px; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.portrait .own-tray { width: 86px; flex-direction: column; gap: 10px; }
+.portrait .own-tray .history-coins { justify-content: center; }
+.portrait .hint { width: 54px; height: 54px; right: -61px; bottom: 58px; font-size: 22px; }
+.portrait .hint-text { bottom: 312px; right: -50px; left: auto; transform: none; pointer-events: none; }
+.portrait .hint-cards .playing-card { width: 57px; height: 80px; }
+.portrait .hint-text strong { font-size: 18px; }
+.portrait .spectating { inset: auto 0 155px; width: auto; font-size: 20px; }
+.portrait .score-pips { bottom: 20px; left: 15px; font-size: 18px; }
+.portrait .room-chat { right: 14px; bottom: 14px; width: 270px; font-size: 17px; }
+.portrait .room-chat .chat-toggle { min-height: 76px; }
+.portrait .chat-toggle .chat-preview > span,.portrait .room-chat .chat-preview .chat-bubble-author { font-size: 16px; }
+.portrait .room-chat:has(.chat-panel) { width: 490px; }
+.portrait .room-chat .chat-panel { height: 690px; }
+.portrait .room-chat .chat-input { font-size: 22px; }
+.portrait .self-hand > .chat-bubble { left: 0; top: auto; bottom: 100%; }
+.portrait .opponents .seat > .chat-bubble { left: 0; width: 118px; max-width: 100%; }
+
+/* The stacked comparison keeps both rows aligned in the same scoring order. */
+.portrait.settlement-scene:not(.table-review) :is(.self-zone,.spectating,.board,.phase-track) { display: none; }
+.portrait .settlement-order { inset: 83px 9px auto; height: 124px; padding: 14px 9px; --order-gap: 34px; }
+.portrait .settlement-order.dense { --order-gap: 29px; }
+.portrait .order-heading { letter-spacing: 0; font-size: 14px; height: 24px; }
+.portrait .actual-order { gap: 1px; }
+.portrait .actual-order small { margin-right: 3px; font-size: 13px; }
+.portrait .order-players li { flex-direction: column; gap: 3px; }
+.portrait .order-player-name { max-width: 100%; font-size: 14px; }
+.portrait .settlement-order.dense .order-player-name { max-width: 60px; font-size: 12px; }
+.portrait .order-player-name small { display: none; }
+.portrait .settlement-order .order-players img { width: 35px; height: 35px; }
+.portrait .comparison-marker { width: 32px; height: 58px; }
+.portrait .order-line { margin-top: 16px; }
+.portrait .order-players .chat-bubble { display: none; }
+.portrait .stage-center { inset: 223px 10px auto; height: 481px; padding: 14px; }
+.portrait .selection-cards { flex-wrap: wrap; gap: 10px; }
+.portrait .selection-cards .playing-card { width: 78px; height: 109px; }
+.portrait .source-divider { flex-basis: 100%; height: 20px; border: 0; }
+.portrait .stage-center h3 { font-size: 21px; }
+.portrait .hand-label { font-size: 17px; }
+.portrait .skip-personal,.portrait .skip-comparison { top: 728px; font-size: 16px; height: 60px; padding: 8px 13px; }
+.portrait .skip-personal { left: 22px; }
+.portrait .skip-comparison { right: 22px; }
+.portrait .skip-comparison small { font-size: 15px; }
+.portrait .review-strip { inset: 219px 10px auto; height: 267px; display: flex; }
+.portrait .review-strip .review-pair { width: 100%; padding: 0; }
+.portrait .review-zoom { right: 18px; }
+.portrait .review-prev,.portrait .review-next { position: absolute; z-index: 1; width: 83px; height: 56px; font-size: 36px; }
+.portrait .review-next { right: 6px; }
+.portrait .review-next small { font-size: 17px; }
+.portrait .hand-comparison { grid-template-columns: 1fr; grid-template-rows: auto 66px auto; }
+.portrait .pair-side,.portrait .review-strip .pair-side:nth-child(2) { grid-column: 1; display: flex; flex-direction: row; gap: 15px; }
+.portrait .pair-side:nth-child(2) { grid-row: 3; }
+.portrait .pair-head { flex-direction: column; gap: 2px; width: 94px; }
+.portrait .pair-name { max-width: 100%; font-size: 14px; }
+.portrait .pair-type,.portrait .review-strip .pair-type { font-size: 15px; }
+.portrait .pair-cards { gap: 8px; }
+.portrait .pair-cards .playing-card { width: 63px; height: 88px; }
+.portrait .review-strip .pair-cards .playing-card { width: 58px; height: 81px; }
+.portrait .pair-relation { grid-area: 2 / 1; margin: 0; display: flex; align-items: center; gap: 10px; }
+.portrait .pair-relation img { display: block; width: 36px; height: 36px; }
+.portrait .pair-relation b { font-size: 27px; }
+.portrait .comparison-detail { inset: 219px 10px auto; height: 555px; padding: 12px; }
+.portrait .detail-close,.portrait .detail-help summary { width: 50px; height: 50px; font-size: 25px; }
+.portrait .detail-help p { top: 448px; width: 465px; font-size: 16px; }
+.portrait .summary-center { top: 496px; height: 348px; grid-template-columns: 1fr; grid-template-rows: 80px 1fr; gap: 6px; }
+.portrait .summary-left {
+  display: grid; grid-template-columns: 52px 1fr 180px; grid-template-rows: 1fr 1fr;
+  align-items: center; padding: 0; border-right: 0; border-bottom: 1px solid var(--line);
+}
+.portrait .summary-left .result-seal { grid-row: 1 / 3; margin: 0; }
+.portrait .summary-left h3 { margin: 0; align-self: end; }
+.portrait .summary-left p { grid-area: 2 / 2; margin: 0; font-size: 14px; }
+.portrait .summary-actions { grid-area: 1 / 3 / 3; }
+.portrait .summary-actions .gold-button { font-size: 17px; min-height: 58px; }
+.portrait .series-board-tabs button { font-size: 15px; padding: 7px 11px; }
+.portrait .series-board-head { min-height: 36px; }
+.portrait .series-table { font-size: 14px; }
+.portrait .series-table th,.portrait .series-table td { padding-block: 2px; }
+.portrait .settlement-tools { top: 854px; gap: 14px; }
+.portrait .settlement-toggle { width: 178px; height: 50px; font-size: 16px; }
+.portrait.table-review .self-zone { bottom: 174px; }
+.portrait.table-review .hint-text { bottom: 240px; }
+
+/* Keep the two rows clear of the arrows, with names above each hand. */
+.portrait.pair-summary .review-strip { top: 219px; height: 430px; }
+.portrait.pair-summary .review-strip .pair-side { flex-direction: column; gap: 13px; }
+.portrait.pair-summary .review-strip .pair-head { flex-direction: row; gap: 10px; width: auto; }
+.portrait.pair-summary .review-strip .pair-name { max-width: 212px; }
+.portrait.pair-summary .review-strip .pair-cards .playing-card { width: 73px; height: 102px; }
+.portrait.pair-summary .review-strip :is(.review-prev,.review-next) { position: absolute; }
+.portrait.pair-summary .review-next small { position: static; font-size: 16px; }
+.portrait.pair-summary .summary-center { top: 661px; height: 127px; grid-template-rows: 1fr; }
+.portrait.pair-summary .summary-left { column-gap: 9px; border: 0; }
+.portrait.pair-summary .summary-left p { white-space: nowrap; font-size: 14px; }
+.portrait.pair-summary .summary-actions .gold-button { min-width: 178px; font-size: 17px; }
+.portrait.pair-summary .settlement-tools { top: 832px; gap: 10px; }
+.portrait.pair-summary .settlement-toggle { width: 142px; height: 56px; font-size: 17px; }

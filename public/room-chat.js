@@ -263,7 +263,7 @@
         if (pending && message.clientMessageId === pending.clientMessageId) failure(pending, message.message || '发送失败，请重试');
         return true;
       }
-      if (['ROOM_CREATED', 'ROOM_STATE'].includes(message.type) && Array.isArray(message.chatHistory)) mergeMessages(message.chatHistory, false);
+      if (['ROOM_CREATED', 'ROOM_STATE', 'ROOM_RESUMED'].includes(message.type) && Array.isArray(message.chatHistory)) mergeMessages(message.chatHistory, false);
       return false;
     }
 

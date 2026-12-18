@@ -56,12 +56,15 @@ class GameRoom {
     this.eventSequence = 0;
     this.random = random;
     this.phase = PHASES.WAITING;
+    this.roundId = 0;
+    this.handOptions = null;
     this.communityCards = [];
     this.coinTable = null;
     this.deck = [];
     this.successCount = 0;
     this.failureCount = 0;
     this.lastResult = null;
+    this.lastHand = null;
     this.comparisonSkipVotes.clear();
     this.comparisonSkip = false;
     this.closed = false;
@@ -76,6 +79,10 @@ class GameRoom {
       this.failureCount = 0;
     }
     if (startingNewSeries) this.seriesHistory = [];
+    // Host edits configure the next deal. Keep every displayed hand and
+    // its history bound to the rules under which the cards were dealt.
+    const { handCardCount, handUsageRule, historyVisibility, includeJokers, spectatorSlots, seriesLength } = this;
+    this.handOptions = Object.freeze({ handCardCount, handUsageRule, historyVisibility, includeJokers, spectatorSlots, seriesLength });
     this.deck = shuffle(createDeck({ includeJokers: this.includeJokers }), this.random);
     this.communityCards = [];
     this.players.forEach(player => {
@@ -86,11 +93,12 @@ class GameRoom {
     });
     this.coinTable = new CoinTable(this.players.map(player => player.id));
     this.phase = PHASES.ROUND_1_COINS;
+    this.roundId += 1;
     this.lastResult = null;
     this.comparisonSkipVotes.clear();
     this.comparisonSkip = false;
     this.rematchConfirmed.clear();
-    this.record('GAME_STARTED');
+    this.record('GAME_STARTED', { historyVisibility });
   }
 
   updateOptions(options = {}) {
@@ -117,9 +125,8 @@ class GameRoom {
     this.includeJokers = next.includeJokers;
     this.spectatorSlots = next.spectatorSlots;
     this.seriesLength = next.seriesLength;
+    // Confirmations are for the next deal. Skip votes belong to the current reveal.
     this.rematchConfirmed.clear();
-    this.comparisonSkipVotes.clear();
-    this.comparisonSkip = false;
     this.record('ROOM_OPTIONS_UPDATED', { options: next });
     return next;
   }
@@ -168,6 +175,7 @@ class GameRoom {
     }
     this.record('ROUND_COMPLETED', { phase: completedPhase, coinHistory: this.players.map(player => ({ playerId: player.id, coin: player.currentCoin })) });
     if (completedPhase !== PHASES.ROUND_4_COINS) {
+      this.roundId += 1;
       this.coinTable = new CoinTable(this.players.map(player => player.id));
       this.players.forEach(player => { player.currentCoin = null; });
     }
@@ -175,7 +183,7 @@ class GameRoom {
 
   calculateFinalHands() {
     this.players.forEach(player => {
-      player.finalHand = findBestHand(player.holeCards, this.communityCards, this.handUsageRule);
+      player.finalHand = findBestHand(player.holeCards, this.communityCards, this.handOptions?.handUsageRule ?? this.handUsageRule);
     });
     this.record('FINAL_HANDS_CALCULATED');
   }
@@ -226,7 +234,19 @@ class GameRoom {
     }
     this.seriesHistory.push({ round: this.seriesHistory.length + 1, success, playerScores });
     this.lastResult = { success, comparisons };
-    this.phase = (this.successCount >= this.seriesLength || this.failureCount >= this.seriesLength) ? PHASES.GAME_OVER : PHASES.SETTLEMENT;
+    // Keep exactly one completed deal. Starting another hand replaces the
+    // mutable table, but never changes this board or its visibility rules.
+    this.lastHand = {
+      roundId: this.roundId, handOptions: this.handOptions,
+      successCount: this.successCount, failureCount: this.failureCount,
+      communityCards: this.communityCards.slice(), result: this.lastResult,
+      players: this.players.map(p => ({ id: p.id, coinHistory: p.coinHistory.slice() })),
+      finalHands: this.players.map(p => ({
+        playerId: p.id, coin: p.currentCoin, holeCards: p.holeCards.slice(), hand: p.finalHand
+      }))
+    };
+    const target = this.handOptions?.seriesLength ?? this.seriesLength;
+    this.phase = (this.successCount >= target || this.failureCount >= target) ? PHASES.GAME_OVER : PHASES.SETTLEMENT;
     this.record('GAME_SETTLED', this.lastResult);
     return this.lastResult;
   }
@@ -276,17 +296,27 @@ class GameRoom {
 
   getReplay() { return this.replayEvents.slice(); }
 
+  getLastHand(viewerId) {
+    if (!this.lastHand) return null;
+    const { players, ...hand } = this.lastHand;
+    const visibility = hand.handOptions.historyVisibility;
+    return { ...hand, players: players.map(({ id, coinHistory }) => ({
+      id, coinHistory: visibility === 'all' || (visibility === 'self' && id === viewerId) ? coinHistory.slice() : []
+    })) };
+  }
+
   getPlayerView(playerId) {
     const self = this.players.find(player => player.id === playerId);
     if (!self) throw new Error('Unknown player');
+    const { historyVisibility, handUsageRule } = this.handOptions || this;
     return {
       phase: this.phase,
       communityCards: this.communityCards.slice(),
       ownHoleCards: self.holeCards.slice(),
       ownEstimatedHand: self.holeCards.length + this.communityCards.length >= 5
-        ? findBestHand(self.holeCards, this.communityCards, this.handUsageRule) : null,
-      coinHistory: this.historyVisibility === 'none' ? [] : self.coinHistory.slice(),
-      players: this.players.map(player => ({ id: player.id, currentCoin: player.currentCoin, coinHistory: this.historyVisibility === 'all' || (this.historyVisibility === 'self' && player.id === playerId) ? player.coinHistory.slice() : [] }))
+        ? self.finalHand || findBestHand(self.holeCards, this.communityCards, handUsageRule) : null,
+      coinHistory: historyVisibility === 'none' ? [] : self.coinHistory.slice(),
+      players: this.players.map(player => ({ id: player.id, currentCoin: player.currentCoin, coinHistory: historyVisibility === 'all' || (historyVisibility === 'self' && player.id === playerId) ? player.coinHistory.slice() : [] }))
     };
   }
 }

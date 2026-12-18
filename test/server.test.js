@@ -12,8 +12,10 @@ async function fixture(t, serverOptions = {}) {
   const connect = async (clientOptions = {}) => {
     const ws = new WebSocket(`ws://127.0.0.1:${address.port}`, clientOptions);
     const pending = [], queue = [];
+    let roundId;
     ws.on('message', raw => {
       const value = JSON.parse(raw.toString());
+      if (value.state) roundId = value.state.roundId;
       const index = pending.findIndex(waiter => waiter.type === value.type);
       if (index >= 0) { const waiter = pending.splice(index, 1)[0]; clearTimeout(waiter.timer); waiter.resolve(value); }
       else queue.push(value);
@@ -28,7 +30,7 @@ async function fixture(t, serverOptions = {}) {
         pending.push(waiter);
       });
     };
-    return { ws, next, clear: () => { queue.length = 0; }, request: (payload, type) => { const response = next(type); ws.send(JSON.stringify(payload)); return response; } };
+    return { ws, next, get roundId() { return roundId; }, clear: () => { queue.length = 0; }, request: (payload, type) => { const response = next(type); ws.send(JSON.stringify(payload)); return response; } };
   };
   const room = async options => {
     const host = await connect();
@@ -44,8 +46,8 @@ async function fixture(t, serverOptions = {}) {
     return result;
   };
   const coinRound = async ({ host, guest, roomId }) => {
-    await host.request({ type: 'MOVE_COIN', coin: 1, roomId }, 'ROOM_STATE'); await guest.next('ROOM_STATE');
-    const result = await guest.request({ type: 'MOVE_COIN', coin: 2, roomId }, 'ROOM_STATE'); await host.next('ROOM_STATE');
+    await host.request({ type: 'MOVE_COIN', roundId: host.roundId, coin: 1, roomId }, 'ROOM_STATE'); await guest.next('ROOM_STATE');
+    const result = await guest.request({ type: 'MOVE_COIN', roundId: guest.roundId, coin: 2, roomId }, 'ROOM_STATE'); await host.next('ROOM_STATE');
     return result;
   };
   return { server, connect, room, start, coinRound };
@@ -67,7 +69,7 @@ test('broadcasts coin movement metadata for client flight animations', async () 
   const host = new WebSocket(url); await open(host); host.send(JSON.stringify({ type: 'CREATE_ROOM', playerId: 'a' })); const created = await message(host);
   const guest = new WebSocket(url); await open(guest); guest.send(JSON.stringify({ type: 'JOIN_ROOM', roomId: created.roomId, playerId: 'b' })); await Promise.all([message(host), message(guest)]);
   host.send(JSON.stringify({ type: 'START_GAME', roomId: created.roomId, playerId: 'a' })); await Promise.all([message(host), message(guest)]);
-  host.send(JSON.stringify({ type: 'MOVE_COIN', roomId: created.roomId, playerId: 'a', coin: 1 }));
+  host.send(JSON.stringify({ type: 'MOVE_COIN', roomId: created.roomId, playerId: 'a', coin: 1, roundId: 1 }));
   const [hostMove, guestMove] = await Promise.all([message(host), message(guest)]);
   for (const event of [hostMove, guestMove]) { assert.deepEqual(event.coinAction, { type: 'MOVE', coin: 1, fromPlayerId: null, toPlayerId: 'a' }); }
   host.terminate(); guest.terminate(); await server.close();
@@ -253,7 +255,7 @@ test('joker rules, private deals, settlement, and next-game changes synchronize 
   room.game.players[1].holeCards = [{ rank: 2, suit: 'h' }, { rank: 9, suit: 'd' }, { rank: 10, suit: 'c' }];
   room.game.deck = [{ joker: 'black' }, { rank: 14, suit: 'h' }, { rank: 7, suit: 'd' }, { rank: 3, suit: 's' }, { rank: 4, suit: 'c' }];
   room.game.successCount = 2; room.game.failureCount = 2;
-  const privateDeal = await host.request({ type: 'MOVE_COIN', coin: 1, roomId }, 'ROOM_STATE');
+  const privateDeal = await host.request({ type: 'MOVE_COIN', roundId: host.roundId, coin: 1, roomId }, 'ROOM_STATE');
   const guestDeal = await guest.next('ROOM_STATE');
   const spectatorDeal = await spectator.next('ROOM_STATE');
   assert.deepEqual(privateDeal.state.ownHoleCards[0], { joker: 'red' });
@@ -264,7 +266,7 @@ test('joker rules, private deals, settlement, and next-game changes synchronize 
   assert.deepEqual(spectatorDeal.state.finalHands, []);
   assert.deepEqual(spectatorDeal.state.communityCards, []);
   assert.deepEqual(spectatorDeal.state.ownHoleCards, []);
-  const flop = await guest.request({ type: 'MOVE_COIN', coin: 2, roomId }, 'ROOM_STATE');
+  const flop = await guest.request({ type: 'MOVE_COIN', roundId: guest.roundId, coin: 2, roomId }, 'ROOM_STATE');
   const hostFlop = await host.next('ROOM_STATE');
   const watchedFlop = await spectator.next('ROOM_STATE');
   assert.deepEqual(flop.state.communityCards[0], { joker: 'black' });
@@ -379,3 +381,214 @@ test('oversized websocket messages close only that connection and server remains
   const created = await healthy.request({type:'CREATE_ROOM', playerId:'healthy'}, 'ROOM_CREATED');
   assert.equal(created.state.hostId, 'healthy');
 });
+
+test('the completed hand, its private history and its win survive edits for the next series', async t => {
+  const f = await fixture(t);
+  const r = await f.room({ handCardCount:3, historyVisibility:'none', seriesLength:1, spectatorSlots:1 });
+  const {host,guest,roomId}=r;
+  const first = await f.start(r);
+  const game = f.server.manager.get(roomId).game;
+  // A shared royal flush makes the one-win series deterministic.
+  game.players[0].holeCards = [2,3,4].map(rank=>({rank,suit:'c'}));
+  game.players[1].holeCards = [5,6,7].map(rank=>({rank,suit:'h'}));
+  game.deck = [10,11,12,13,14].map(rank=>({rank,suit:'s'}));
+  let final;
+  for(let i=0;i<4;i++)final=(await f.coinRound(r)).state;
+  assert.equal(final.phase,'GAME_OVER');
+  assert.equal(final.successCount,1);
+  await guest.request({type:'SKIP_COMPARISON',roomId},'ROOM_STATE');await host.next('ROOM_STATE');
+  const options={ seriesLength:5, historyVisibility:'all', handCardCount:2, handUsageRule:'all-hole', spectatorSlots:2 };
+  const edited=await host.request({type:'UPDATE_ROOM_OPTIONS',roomId,options},'ROOM_OPTIONS_UPDATED');
+  const other=await guest.next('ROOM_OPTIONS_UPDATED');
+  const observer=await f.connect();
+  const watched=await observer.request({type:'JOIN_ROOM',roomId,role:'SPECTATOR',playerId:'c'},'ROOM_STATE');
+  await host.next('ROOM_STATE');await guest.next('ROOM_STATE');
+  for(const {state} of [edited, other, watched]){
+    assert.deepEqual(state.comparisonSkipVotes,['b']);
+    assert.deepEqual(state.handOptions,first.state.handOptions);
+    assert.equal(state.options.seriesLength,5);
+    assert.deepEqual(state.finalHands,final.finalHands);
+    assert.deepEqual(state.result,final.result);
+    assert.ok(state.players.every(p=>p.coinHistory.length===0));
+  }
+  assert.deepEqual(other.state.ownEstimatedHand,final.ownEstimatedHand);
+  const later=await f.connect();
+  const join={type:'JOIN_ROOM',roomId,role:'SPECTATOR',playerId:'d'};
+  await later.request(join,'ERROR');
+  await host.request({type:'REMATCH',roomId},'ROOM_STATE');await guest.next('ROOM_STATE');
+  const next=await guest.request({type:'REMATCH',roomId},'ROOM_STATE');await host.next('ROOM_STATE');
+  assert.equal(next.state.roundId,5);
+  assert.deepEqual(next.state.comparisonSkipVotes,[]);
+  await later.request(join,'ROOM_STATE');
+  await host.next('ROOM_STATE');await guest.next('ROOM_STATE');
+  assert.equal(next.state.ownHoleCards.length,2);
+  assert.equal(next.state.handOptions.seriesLength,5);
+  assert.equal(next.state.handOptions.historyVisibility,'all');
+  await f.coinRound(r);
+  const replay=await observer.request({type:'GET_REPLAY',roomId},'REPLAY_DATA');
+  assert.equal(replay.events.filter(e=>e.type==='COIN_MOVED').length,2);
+  assert.deepEqual(replay.events.filter(e=>e.type==='ROUND_COMPLETED').map(e=>e.payload.coinHistory.length),[0,0,0,0,2]);
+});
+
+test('delayed takes, returns and stale sources cannot affect a later selection', async t=>{
+  const f=await fixture(t), r=await f.room();
+  const {host,guest,roomId}=r;
+  await f.start(r);
+  const first=host.roundId;
+  const second=(await f.coinRound(r)).state.roundId;
+  for (const roundId of [first,undefined]) {
+    const error=await guest.request({type:'MOVE_COIN',roomId,roundId,coin:2},'ERROR');
+    assert.match(error.message,/这一轮已经结束/);
+  }
+  const move=await host.request({type:'MOVE_COIN',roomId,roundId:second,coin:2},'ROOM_STATE');
+  await guest.next('ROOM_STATE');
+  assert.deepEqual(move.state.players.map(p=>p.currentCoin),[2,null]);
+  await guest.request({type:'MOVE_COIN',roomId,roundId:second,coin:2},'ERROR');
+  await host.request({type:'RETURN_COIN',roomId,roundId:first,coin:2},'ERROR');
+  const returned=await host.request({type:'RETURN_COIN',roomId,roundId:second,coin:2},'ROOM_STATE');
+  assert.deepEqual(returned.state.players.map(p=>p.currentCoin),[null,null]);
+});
+
+test('a dropped host can recover their cards, coin and chat with a private seat token', async t=>{
+  const f=await fixture(t), {host,guest,roomId}=await f.room({spectatorSlots:1});
+  const started=await host.request({type:'START_GAME',roomId},'GAME_STARTED');
+  const other=await guest.next('GAME_STARTED');
+  const {resumeToken,state:{roundId}}=started;
+  assert.ok(resumeToken && other.resumeToken && resumeToken!==other.resumeToken);
+  assert.ok(!JSON.stringify(other).includes(resumeToken));
+  await host.request({type:'MOVE_COIN',roomId,coin:1,roundId},'ROOM_STATE');
+  await guest.next('ROOM_STATE');
+  host.ws.terminate();
+  const paused=await guest.next('ROOM_STATE');
+  assert.equal(paused.state.offlinePlayers[0].id,'a');
+  assert.ok(paused.state.offlinePlayers[0].remainingMs>290000);
+  assert.match((await guest.request({type:'MOVE_COIN',roomId,coin:2,roundId},'ERROR')).message,/重连/);
+  await guest.request({type:'SEND_CHAT',roomId,kind:'text',text:'等你回来',clientMessageId:'wait'},'CHAT_MESSAGE');
+  const fresh=await f.connect();
+  await fresh.request({type:'JOIN_ROOM',playerId:'a',role:'SPECTATOR',roomId},'ERROR');
+  const resume={type:'RESUME_ROOM',roomId,playerId:'a',resumeToken};
+  await fresh.request({...resume,resumeToken:other.resumeToken},'RESUME_REJECTED');
+  const restored=await fresh.request(resume,'ROOM_RESUMED');
+  assert.deepEqual(restored.state.ownHoleCards,started.state.ownHoleCards);
+  assert.equal(restored.state.players[0].currentCoin,1);
+  assert.equal(restored.state.hostId,'a');
+  assert.equal(restored.chatHistory.at(-1).text,'等你回来');
+  assert.deepEqual((await guest.next('ROOM_STATE')).state.offlinePlayers,[]);
+  assert.ok(!JSON.stringify(await guest.request({type:'GET_REPLAY',roomId},'REPLAY_DATA')).includes(resumeToken));
+  const refresh=await f.connect();
+  await refresh.request(resume,'ROOM_RESUMED');
+  await fresh.next('SESSION_REPLACED');
+  assert.deepEqual((await guest.next('ROOM_STATE')).state.offlinePlayers,[]);
+  const next=await guest.request({type:'MOVE_COIN',roomId,coin:2,roundId},'ROOM_STATE');
+  assert.equal(next.state.roundId,roundId+1);
+  await refresh.request({type:'LEAVE_ROOM',roomId},'ROOM_LEFT');
+  assert.equal((await guest.next('ROOM_ENDED')).reason,'PLAYER_LEFT');
+});
+
+test('a reserved seat expires and the rest of the room receives an explanation', async t=>{
+  const f=await fixture(t,{reconnectGraceMs:80}),r=await f.room();
+  const {resumeToken}=await f.start(r);
+  r.host.ws.terminate();
+  assert.equal((await r.guest.next('ROOM_ENDED')).reason,'RECONNECT_TIMEOUT');
+  assert.equal(f.server.manager.rooms.has(r.roomId),false);
+  const late=await f.connect();
+  await late.request({type:'RESUME_ROOM',roomId:r.roomId,playerId:'a',resumeToken},'RESUME_REJECTED');
+});
+
+test('bots wait for every human and reset the readiness gate after a street change or disconnect',async t=>{
+  const f=await fixture(t,{botOptions:{coinDelayMs:60000}});
+  const r=await f.room({spectatorSlots:1}), {host,guest,roomId}=r;
+  const spectator=await f.connect();
+  await spectator.request({type:'JOIN_ROOM',roomId,playerId:'watch',role:'SPECTATOR'},'ROOM_STATE');
+  await host.next('ROOM_STATE');await guest.next('ROOM_STATE');
+  await host.request({type:'ADD_BOT',roomId},'ROOM_STATE');await guest.next('ROOM_STATE');
+  await f.start(r);
+  assert.equal((await spectator.next('GAME_STARTED')).resumeToken,undefined);
+  const room=f.server.manager.get(roomId), driver=room.botDriver;
+  const ready=async(player,roundId)=>{
+    player.ws.send(JSON.stringify({type:'ROUND_READY',roomId,roundId}));
+    await player.request({type:'GET_REPLAY',roomId},'REPLAY_DATA');
+  };
+  assert.equal(driver.timers.size,0);
+  await ready(host,1);await ready(host,1);await ready(guest,2);
+  assert.equal(driver.timers.size,0);
+  await ready(guest,1);
+  assert.equal(driver.timers.size,1);
+  room.game.moveCoin(3,room.bots[0]);
+  await f.coinRound(r);
+  assert.equal(driver.timers.size,0);
+  await ready(host,2);await ready(guest,1);
+  assert.equal(driver.timers.size,0);
+  await ready(guest,2);
+  assert.equal(driver.timers.size,1);
+  guest.ws.terminate();await host.next('ROOM_STATE');
+  assert.equal(driver.timers.size,0);
+});
+
+test('when two players disconnect the first returning player cannot resume play alone',async t=>{
+  const f=await fixture(t), {host,guest,roomId}=await f.room();
+  const a=await host.request({type:'START_GAME',roomId},'GAME_STARTED');
+  const b=await guest.next('GAME_STARTED');
+  host.ws.terminate();await guest.next('ROOM_STATE');
+  const closed=new Promise(resolve=>f.server.manager.get(roomId).clients.get('b').once('close',resolve));
+  guest.ws.terminate();await closed;
+  const fresh=await f.connect();
+  const restored=await fresh.request({type:'RESUME_ROOM',roomId,playerId:'a',resumeToken:a.resumeToken},'ROOM_RESUMED');
+  assert.deepEqual(restored.state.offlinePlayers.map(p=>p.id),['b']);
+  const move={type:'MOVE_COIN',coin:1,roomId,roundId:a.state.roundId};
+  await fresh.request(move,'ERROR');
+  const returned=await f.connect();
+  await returned.request({type:'RESUME_ROOM',roomId,playerId:'b',resumeToken:b.resumeToken},'ROOM_RESUMED');
+  assert.deepEqual((await fresh.next('ROOM_STATE')).state.offlinePlayers,[]);
+  assert.equal((await fresh.request(move,'ROOM_STATE')).state.players[0].currentCoin,1);
+});
+
+for (const visibility of ['all','self','none']) {
+  test('last-hand replay respects ' + visibility + ' across rule changes and never includes live cards', async t => {
+    const f = await fixture(t);
+    const r = await f.room({historyVisibility:visibility, spectatorSlots:1, handCardCount:3, seriesLength:1});
+    const {host,guest,roomId} = r;
+    const request = {type:'GET_LAST_HAND',roomId};
+    const watch = await f.connect();
+    assert.match((await watch.request(request,'ERROR')).message,/Not a member/);
+    await watch.request({type:'JOIN_ROOM',roomId,role:'SPECTATOR',playerId:'s'},'ROOM_STATE');
+    await host.next('ROOM_STATE'); await guest.next('ROOM_STATE');
+    await f.start(r);
+    assert.equal((await host.request(request,'LAST_HAND')).hand,null);
+    let result;
+    for (let i=0;i<4;i++) result = (await f.coinRound(r)).state;
+    assert.equal(result.lastHandId,4);
+    assert.equal(result.phase,'GAME_OVER');
+    const after = {historyVisibility:visibility === 'all' ? 'none' : 'all', handCardCount:2};
+    await host.request({type:'UPDATE_ROOM_OPTIONS',roomId,options:after},'ROOM_OPTIONS_UPDATED');
+    await guest.next('ROOM_OPTIONS_UPDATED');
+    await host.request({type:'REMATCH',roomId},'ROOM_STATE'); await guest.next('ROOM_STATE');
+    await guest.request({type:'REMATCH',roomId},'ROOM_STATE');
+    const live = (await host.next('ROOM_STATE')).state;
+    assert.equal(live.roundId,5);
+    assert.equal(live.lastHandId,4);
+    assert.equal(live.ownHoleCards.length,2);
+    assert.deepEqual(live.finalHands,[]);
+    for (const [member,id] of [[host,'a'],[guest,'b'],[watch,'s']]) {
+      const reply = await member.request(request,'LAST_HAND');
+      assert.equal(reply.roomId,roomId);
+      const {hand} = reply;
+      assert.equal(hand.roundId,4);
+      assert.equal(hand.handOptions.historyVisibility,visibility);
+      assert.deepEqual(hand.communityCards,result.communityCards);
+      assert.deepEqual(hand.finalHands,result.finalHands);
+      assert.deepEqual(hand.result,result.result);
+      assert.equal(hand.successCount+hand.failureCount,1);
+      for (const p of hand.players) {
+        const allowed = visibility==='all'||(visibility==='self'&&p.id===id);
+        assert.deepEqual(p.coinHistory,allowed ? Array(4).fill(p.id==='a'?1:2) : []);
+      }
+      assert.doesNotMatch(JSON.stringify(reply),/resumeToken|isBot|privateMark|guessBook/);
+    }
+    for(let i=0;i<4;i++) result = (await f.coinRound(r)).state;
+    const latest = (await host.request(request,'LAST_HAND')).hand;
+    assert.equal(latest.roundId,8);
+    assert.deepEqual(latest.finalHands,result.finalHands);
+    assert.equal(latest.handOptions.historyVisibility,after.historyVisibility);
+  });
+}

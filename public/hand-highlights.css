@@ -1,5 +1,46 @@
-.playing-card.hand-highlight{--glow-color:#f4cb61;filter:drop-shadow(0 0 3px var(--glow-color)) drop-shadow(0 0 10px color-mix(in srgb,var(--glow-color) 82%,transparent)) drop-shadow(0 0 22px color-mix(in srgb,var(--glow-color) 44%,transparent)) drop-shadow(0 7px 6px #0007);transform:translateY(-6px);animation:hand-card-glow 2.15s ease-in-out infinite;will-change:transform,filter}
-.playing-card.highlight-high-card{--glow-color:#ffe49a}.playing-card.highlight-pair{--glow-color:#ffd166}.playing-card.highlight-two-pair-high{--glow-color:#ff71bd}.playing-card.highlight-two-pair-low{--glow-color:#57ddff}.playing-card.highlight-trips{--glow-color:#ff9a62}.playing-card.highlight-quads{--glow-color:#cf86ff}.playing-card.highlight-full-house-trips{--glow-color:#ff8f71}.playing-card.highlight-full-house-pair{--glow-color:#6fe0a4}.playing-card.highlight-straight-flush{--glow-color:#b995ff}.playing-card.highlight-straight{--glow-color:#8fe4d0}.playing-card.highlight-flush{--glow-color:#ffe28a}
-.playing-card.hand-kicker{filter:drop-shadow(0 4px 5px #0007);opacity:.72}.selection-cards .playing-card.hand-highlight{transform:translateY(-15px) scale(1.04)}.comparison-side .playing-card.hand-highlight,.detail-hand .playing-card.hand-highlight{transform:translateY(-4px)}
-@keyframes hand-card-glow{0%,100%{filter:drop-shadow(0 0 3px var(--glow-color)) drop-shadow(0 0 10px color-mix(in srgb,var(--glow-color) 72%,transparent)) drop-shadow(0 0 18px color-mix(in srgb,var(--glow-color) 35%,transparent)) drop-shadow(0 7px 6px #0007)}50%{filter:drop-shadow(0 0 5px var(--glow-color)) drop-shadow(0 0 17px color-mix(in srgb,var(--glow-color) 92%,transparent)) drop-shadow(0 0 32px color-mix(in srgb,var(--glow-color) 52%,transparent)) drop-shadow(0 9px 8px #0008)}}
-@media (prefers-reduced-motion:reduce){.playing-card.hand-highlight{animation:none}}
+/* Keep the light behind the face. Only the halo breathes, so the rank,
+   suit and joker artwork stay crisp throughout the cycle. */
+:root {
+  --correct-glow: #00ff76;
+  --incorrect-glow: #ff1935;
+}
+.playing-card.hand-highlight { --glow-color: #ffcd39; transform: translateY(-6px); }
+.playing-card.highlight-high-card{--glow-color:#ffdd69}
+.playing-card.highlight-pair{--glow-color:#ffbd24}
+.playing-card.highlight-two-pair-high{--glow-color:#ff389f}
+.playing-card.highlight-two-pair-low{--glow-color:#00deff}
+.playing-card.highlight-trips{--glow-color:#ff8034}
+.playing-card.highlight-quads{--glow-color:#bf58ff}
+.playing-card.highlight-full-house-trips{--glow-color:#ff6548}
+.playing-card.highlight-full-house-pair{--glow-color:#22f89e}
+.playing-card.highlight-straight-flush{--glow-color:#a671ff}
+.playing-card.highlight-straight{--glow-color:#27f9d6}
+.playing-card.highlight-flush{--glow-color:#ffda36}
+.playing-card.hand-kicker { filter: drop-shadow(0 4px 5px #0007); opacity: .72; }
+.selection-cards .playing-card.hand-highlight { transform: translateY(-15px) scale(1.04); }
+.comparison-side .playing-card.hand-highlight, .detail-hand .playing-card.hand-highlight { transform: translateY(-4px); }
+
+.playing-card:is(.hand-highlight,.decisive,.guess-match)::before,
+.guess-card .playing-card::before {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  border-radius: 8px;
+  pointer-events: none;
+  box-shadow:
+    0 0 5px 1px var(--glow-color),
+    0 0 var(--glow-size,14px) 2px var(--glow-color),
+    0 0 calc(var(--glow-size,14px) * 2) 4px color-mix(in srgb,var(--glow-color) 75%,transparent);
+  opacity: .88;
+  animation: hand-card-glow 4.4s ease-in-out -1s infinite;
+}
+@keyframes hand-card-glow {
+  0%, 100% { opacity: .5; transform: scale(.98); }
+  50% { opacity: 1; transform: scale(1); }
+}
+.hint-cards, .replay-best, .guess-row, .review-strip, .hand-comparison.tied { --glow-size: 9px; }
+.less-motion .playing-card::before { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .playing-card:is(.hand-highlight,.decisive,.guess-match)::before,
+  .guess-card .playing-card::before { animation: none; }
+}

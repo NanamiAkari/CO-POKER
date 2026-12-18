@@ -209,9 +209,9 @@ test('chat stays available across coin rounds, settlement and rematch without ch
     const before = JSON.stringify(game.getReplay());
     await f.send(room, guest, `第 ${round} 轮`, `round-${round}`);
     assert.equal(JSON.stringify(game.getReplay()), before);
-    await room.host.request({ type: 'MOVE_COIN', roomId: room.roomId, coin: 1 }, 'ROOM_STATE');
+    await room.host.request({ type: 'MOVE_COIN', roomId: room.roomId, roundId: round, coin: 1 }, 'ROOM_STATE');
     await guest.next('ROOM_STATE');
-    const moved = await guest.request({ type: 'MOVE_COIN', roomId: room.roomId, coin: 2 }, 'ROOM_STATE');
+    const moved = await guest.request({ type: 'MOVE_COIN', roomId: room.roomId, roundId: round, coin: 2 }, 'ROOM_STATE');
     await room.host.next('ROOM_STATE');
     assert.equal(Object.hasOwn(moved, 'chatHistory'), false);
   }

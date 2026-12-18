@@ -144,7 +144,7 @@ test('multiple impacts share a target safely and reset removes every node and hi
   assert.equal(controller.tomatoFlights.length,0);
 });
 
-test('reduced motion still uses the local fruit and splat but skips the particle flight', () => {
+test('reduced motion goes straight to the splat without a moving projectile', () => {
   const timer = clock();
   const dom = fakeDom();
   dom.source = dom.element({player:'Alice'}, {left:20,top:20,width:40,height:40});
@@ -154,7 +154,9 @@ test('reduced motion still uses the local fruit and splat but skips the particle
   controller.handleTomatoMessage({type:'TOMATO_THROW',roomId:'ABC123',action:{actionId:'reduced',fromPlayerId:'Alice',toPlayerId:'Bob',timestamp:1000}});
   const visual = dom.body.children[0];
   assert.match(visual.className,/tomato-reduced/);
-  assert.equal(visual.children[1].children.filter(child=>child.className==='tomato-droplet').length,10,'DOM is stable while CSS hides motion particles');
+  assert.equal(visual.children.length, 1);
+  assert.equal(visual.children[0].children.length, 1);
+  assert.equal(visual.children[0].children[0].src, '/assets/tomato-splat.svg');
   timer.advance(500);
   assert.equal(dom.body.children.length,0);
 });
@@ -177,4 +179,108 @@ test('throw and impact callbacks each fire once per accepted action', () => {
   assert.deepEqual(impacts,['impact-1']);
   timer.advance(100);
   assert.equal(controller.tomatoFlights.length,0);
+});
+
+test('each seat effect waits for a broadcast, plays the right burst once, then cleans up', () => {
+  const timer = clock();
+  const dom = fakeDom();
+  const from = dom.element({ player: 'Alice' }, {left:20,top:20,width:40,height:40});
+  const to = dom.element({ player: 'Bob' }, {left:250,top:200,width:40,height:40});
+  dom.doc.querySelectorAll = selector => selector === '[data-player]' ? [from, to] : [];
+  const sent = [], hits = [];
+  const controller = TomatoInteractions.create({
+    roomId: 'ABC123', playerId: 'Alice', document: dom.doc, now: timer.now,
+    setTimeout: timer.setTimeout, clearTimeout: timer.clearTimeout,
+    send: m => sent.push(m), onImpact: a => hits.push(a.kind)
+  });
+  for (const [kind, particle] of [['egg', 'shell-chip'], ['slipper', 'slap-star'], ['cappuccino', 'milk-jug']]) {
+    controller.sendAction(kind, 'Bob');
+    assert.deepEqual(sent.at(-1), {type: 'SEAT_ACTION', roomId: 'ABC123', kind, targetPlayerId: 'Bob'});
+    assert.equal(dom.body.children.length, 0);
+    const msg = { type: 'SEAT_ACTION', roomId: 'ABC123',
+      action: {fromPlayerId: 'Alice', toPlayerId: 'Bob', kind, actionId: 'act-' + kind, timestamp: timer.now()} };
+    assert.equal(controller.handleAction({ ...msg, roomId: 'XYZ456' }), false);
+    controller.handleAction(msg);
+    assert.equal(controller.handleAction(msg), false);
+    assert.equal(dom.body.children.length, 1);
+    const visual = dom.body.children[0];
+    assert.ok(visual.className.includes('effect-' + kind));
+    assert.equal(visual.style.values['--effect-scale'], .66);
+    if (kind === 'cappuccino') {
+      assert.equal(visual.children.length, 1);
+      assert.ok(visual.classList.contains('tomato-impact'));
+      assert.equal(hits.at(-1), kind);
+    } else {
+      assert.equal(visual.children[0].src, '/assets/' + kind + '.svg');
+      assert.equal(visual.classList.contains('tomato-impact'), false);
+    }
+    timer.advance(1000);
+    assert.ok(visual.classList.contains('tomato-impact'));
+    const burst = visual.children.find(el => el.className === 'tomato-burst');
+    assert.ok(burst.children.some(el => el.className.includes(particle)));
+    timer.advance(3000);
+    assert.equal(dom.body.children.length, 0);
+  }
+  assert.deepEqual(hits, ['egg', 'slipper', 'cappuccino']);
+  controller.sendAction('bad', 'Bob');
+  controller.sendAction('egg', 'Alice');
+  assert.equal(sent.length, 3);
+});
+
+test('a right-edge coffee pours inward and reduced motion only shows its cup', () => {
+  const dom = fakeDom();
+  dom.doc.defaultView.innerWidth = 360;
+  const from = dom.element({ player: 'Alice' }, { left: 90, top: 540, width: 60, height: 60 });
+  const to = dom.element({ player: 'Bob' }, { left: 284, top: 63, width: 60, height: 60 });
+  dom.doc.querySelectorAll = selector => selector === '[data-player]' ? [from, to] : [];
+  let reduced = false;
+  const controller = TomatoInteractions.create({
+    roomId: 'ABC123', playerId: 'Alice', document: dom.doc, reducedMotion: () => reduced
+  });
+  const pour = actionId => controller.handleAction({ type: 'SEAT_ACTION', roomId: 'ABC123',
+    action: {fromPlayerId: 'Alice', toPlayerId: 'Bob', kind: 'cappuccino', actionId} });
+  pour('cup-1');
+  assert.ok(dom.body.children[0].classList.contains('pour-left'));
+  assert.equal(dom.body.children[0].style.values['--effect-scale'], .5);
+  controller.reset();
+  reduced = true;
+  pour('cup-2');
+  const cup = dom.body.children[0];
+  assert.ok(cup.classList.contains('tomato-impact'));
+  assert.equal(cup.children[0].children.length, 1);
+  assert.equal(cup.children[0].children[0].src, '/assets/cappuccino.svg');
+  assert.equal(to.classList.contains('tomato-hit'), false);
+  controller.reset();
+  assert.equal(dom.body.children.length, 0);
+});
+
+test('coffee appears at the chosen cards immediately without a sender, flight or hit flash', () => {
+  const dom = fakeDom(), timer = clock(), events = [];
+  const seat = dom.element({player:'Bob'}, {left:500,top:90,width:160,height:130});
+  const cards = dom.element({}, {left:520,top:140,width:120,height:68});
+  seat.querySelector = selector => selector === '.seat-cards' ? cards : null;
+  dom.doc.querySelectorAll = selector => selector === '[data-player]' ? [seat] : [];
+  const controller = TomatoInteractions.create({
+    roomId:'ABC123', playerId:'Carol', document:dom.doc, flightMs:900, now:timer.now,
+    setTimeout:timer.setTimeout, clearTimeout:timer.clearTimeout,
+    onThrow:() => events.push('clink'), onImpact:() => events.push('pour')
+  });
+  controller.handleAction({type:'SEAT_ACTION', roomId:'ABC123',
+    action:{actionId:'here', kind:'cappuccino', fromPlayerId:'Alice', toPlayerId:'Bob'}});
+  assert.deepEqual(events, ['clink', 'pour']);
+  const cup = dom.body.children[0];
+  assert.equal(cup.style.left, '554px');
+  assert.equal(cup.style.top, '148px');
+  assert.equal(cup.style.values['--tomato-x'], undefined);
+  assert.equal(cup.style.values['--tomato-flight-ms'], undefined);
+  assert.equal(cup.children.length, 1);
+  assert.equal(cup.children[0].className, 'tomato-burst');
+  assert.ok(cup.children[0].children.some(node => node.className === 'milk-stream'));
+  assert.equal(seat.classList.contains('tomato-hit'), false);
+  timer.advance(2049);
+  assert.equal(dom.body.children.length, 1);
+  timer.advance(1);
+  assert.deepEqual(events, ['clink', 'pour']);
+  assert.equal(dom.body.children.length, 0);
+  assert.equal(controller.activeFlights.length, 0);
 });

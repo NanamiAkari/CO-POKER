@@ -9,7 +9,7 @@ const { renderToString } = require('@vue/server-renderer');
 const Art = require('../public/tabletop-art');
 const SettlementDetails = require('../public/settlement-details');
 const HandHighlights = require('../public/hand-highlights');
-const { findBestHand, compareHands } = require('../src/poker');
+const { findBestHand, compareHands, evaluateFiveCards } = require('../src/poker');
 const RoomChat = require('../public/room-chat');
 const TomatoInteractions = require('../public/tomato-interactions');
 const TomatoSound = require('../public/tomato-sound');
@@ -29,7 +29,7 @@ async function renderScreen(configure = () => {}, timers = {setTimeout, clearTim
       root = options;
       return { component(name, options) { components[name] = options; }, config: {}, mount() {} };
     } },
-    window: { TabletopArt: Art, SettlementDetails, HandHighlights, RoomChat, TomatoInteractions, TomatoSound, PlayerMarks, MatchPointMusic, matchMedia: () => ({ matches: false }) },
+    window: { RoundTools:require('../public/round-tools'),RoundPanels:require('../public/round-panels'),TabletopArt: Art, SettlementDetails, HandHighlights, RoomChat, TomatoInteractions, TomatoSound, PlayerMarks, MatchPointMusic, matchMedia: () => ({ matches: false }) },
     document: { querySelector: () => null },
     localStorage: environment.localStorage || { getItem: () => null, setItem() {} },
     ...timers, console
@@ -56,10 +56,11 @@ test('actual Vue menu and settings templates render without missing bindings', a
   assert.doesNotMatch(home, /\{\{/);
   const settings = await renderScreen(v => { v.panel.value = 'settings'; });
   assert.match(settings, /role="dialog"/);
+  assert.match(settings, /aria-label="游戏声音"/);
   assert.match(settings, /桌面音效/);
   assert.match(settings, /总音量/);
-  assert.match(settings, /番茄投掷/);
-  assert.match(settings, /番茄命中/);
+  assert.match(settings, /互动发出/);
+  assert.match(settings, /互动落点/);
   assert.match(settings, /音乐/);
   assert.match(settings, /演出节奏/);
 });
@@ -148,7 +149,8 @@ test('bubble contents are plain text, history does not pop, and spectators retai
     v.handleChatMessage({type:'CHAT_MESSAGE',roomId:'ABC123',message:{id:3,playerId:'观战者',role:'SPECTATOR',kind:'text',text:'加油'}});
   });
   assert.match(output,/<p class="chat-bubble-text">&lt;img src=x onerror=alert\(1\)&gt; 😀<\/p>/);
-  assert.match(output,/class="chat-bubble-author">观战者 · 观战/);
+  assert.match(output,/class="chat-toggle"[^>]*>[\s\S]*class="chat-bubble-author">观战者 · 观战/);
+  assert.doesNotMatch(output,/data-speaker="观战者"/);
   assert.doesNotMatch(output,/<img src=x/);
 });
 
@@ -333,6 +335,10 @@ test('opponent seat actions stay hidden until the seat is opened', async () => {
   assert.match(opened, /class="seat-action-menu"/);
   assert.match(opened, /aria-label="向 B 扔番茄"/);
   assert.match(opened, /扔番茄/);
+  assert.match(opened, /向 B 扔鸡蛋/);
+  assert.match(opened, /向 B 扔拖鞋/);
+  assert.match(opened, /给 B 倒一杯卡布奇诺/);
+  assert.equal((opened.match(/class="seat-action-item seat-effect"/g)||[]).length,4);
   assert.equal(view.activeSeatAction.value, 'B');
   view.toggleSeatActions('B');
   assert.equal(view.activeSeatAction.value, null, 'selecting the open seat closes its menu');
@@ -867,4 +873,229 @@ test('host can edit room settings in the lobby and between hands', async () => {
   });
   assert.match(lobby, /从本场开始生效/);
   assert.equal(lobbyView.canEditSeriesLength.value, true, 'the lobby may set the series target');
+});
+
+test('next-series settings do not change the just-finished win or its hand size',async()=>{
+  const output=await renderScreen(v=>{
+    v.inRoom.value=true;v.playerId.value='甲';v.presentation.value='summary';
+    Object.assign(v.state,playerResult(2),{
+      phase:'GAME_OVER',successCount:1,failureCount:0,result:{success:true,comparisons:[]},
+      handOptions:{seriesLength:1,handCardCount:3,historyVisibility:'none'},
+      options:{seriesLength:5,handCardCount:2,historyVisibility:'all'}
+    });
+    assert.equal(v.handCount.value,3);assert.equal(v.seriesLength.value,1);
+  });
+  assert.match(output,/本场胜利/);assert.doesNotMatch(output,/本场失败/);
+});
+
+test('an eight-seat failure lists inverted pairs and groups ties in the actual strength order',async()=>{
+  let view;
+  const output=await renderScreen(v=>{
+    view=v;v.inRoom.value=true;v.playerId.value='甲';v.presentation.value='summary';
+    Object.assign(v.state,playerResult(8));
+  });
+  assert.match(output,/2 处排反/);
+  assert.match(output,/class="hand-comparison resolved incorrect"/);
+  assert.match(output,/aria-label="下一处 1\/2"/);
+  assert.deepEqual(view.actualOrder.value.map(i=>[i.relation,i.coin]),[
+    ['',7],['=',3],['=',2],['=',1],['＜',8],['＜',6],['=',5],['＜',4]
+  ]);
+  view.changeReview(1);assert.equal(view.reviewStep.value.higherCoin,4);
+  view.toggleComparisonDetail(view.reviewStep.value.index);
+  assert.match(view.comparisonDetail.value.reason,/顺子 ＞ 高牌/);
+  view.changeReview(1);assert.equal(view.reviewStep.value.higherCoin,8);
+  assert.equal(view.comparisonDetail.value,null);
+});
+
+test('the summary focuses on one pair and the order follows both the arrows and enlarged comparisons',async()=>{
+  let view;
+  const output=await renderScreen(v=>{
+    view=v;v.inRoom.value=true;v.presentation.value='summary';
+    Object.assign(v.state,playerResult(8));
+    v.changeReview(1);
+  });
+  assert.match(output,/class="[^"]*pair-summary/);
+  assert.match(output,/最佳五张/);
+  assert.doesNotMatch(output,/class="five-cards"|class="summary-tabs"|悬停或点击/);
+  assert.equal((output.match(/class="pair-cards"/g)||[]).length,2);
+  assert.equal((output.match(/class="compared"/g)||[]).length,2);
+  assert.equal(view.reviewedStep.value.higherCoin,4);
+  view.hoverComparison(1);
+  assert.equal(view.reviewedStep.value.higherCoin,7);
+  view.closeComparisonDetail();
+  assert.equal(view.reviewedStep.value.higherCoin,4);
+  view.showFinalTable();
+  assert.equal(view.reviewedStep.value,null);
+  view.showSettlementSummary();
+  assert.equal(view.reviewedStep.value.higherCoin,4);
+});
+
+test('players and spectators can inspect a single best hand without changing the selected comparison',async()=>{
+  for(const role of ['PLAYER','SPECTATOR']){
+    const html=await renderScreen(v=>{
+      v.inRoom.value=true;v.role.value=role;v.presentation.value='summary';
+      Object.assign(v.state,playerResult(8));
+      v.changeReview(1);
+      v.openPanel('best');v.summaryIndex.value=2;
+      assert.equal(v.summaryEntry.value.playerId,'丙');
+      assert.equal(v.reviewStep.value.higherCoin,4);
+    });
+    const dialog=html.split('role="dialog"')[1];
+    assert.match(dialog,/aria-label="最佳五张"/);
+    assert.equal((dialog.match(/的最大牌组/g)||[]).length,8);
+    assert.match(dialog,/aria-pressed="true" aria-label="查看 丙 的最大牌组"/);
+    assert.equal((dialog.match(/class="playing-card/g)||[]).length,5);
+  }
+});
+
+test('a failed deal can contain correct, tied and inverted replay pairs without changing its score',async()=>{
+  for(const [i,label,style] of [[0,'× 本组排反','miss'],[1,'✓ 本组正确','hit'],[2,'✓ 本组平局','hit']]){
+    const html=await renderScreen(v=>{
+      v.inRoom.value=true;v.presentation.value='summary';
+      Object.assign(v.state,fivePlayerResult());
+      v.extras.replay();v.extras.selectStage(5);
+      v.extras.pair=i;
+    });
+    const replay=html.split('aria-label="牌局复盘"')[1];
+    assert.match(replay,new RegExp('class="round-outcome '+style+'" role="status">'+label+'<'));
+    assert.match(replay,/class="replay-score"><span>本局失败<\/span><span>0 胜 · 1 负/);
+    assert.match(replay,/硬币 3 与 2，平局/);
+    assert.doesNotMatch(replay,/× 顺序排反/);
+  }
+});
+
+test('the reveal and the enlarged review both light just the two deciding kickers in the verdict color',async()=>{
+  const snapshot=(a,b)=>{
+    const hands=[a,b].map((kicker,i)=>{
+      const cards=[13,13,8,8,kicker].map((rank,j)=>({rank,suit:'shcds'[j]}));
+      return {playerId:['A','B'][i],coin:2-i,hand:evaluateFiveCards(cards),holeCards:cards.slice(-2)};
+    });
+    const comparison=compareHands(hands[0].hand,hands[1].hand);
+    return {phase:'SETTLEMENT',finalHands:hands,players:hands.map(h=>({id:h.playerId,currentCoin:h.coin})),
+      result:{success:comparison<=0,comparisons:[{higherCoin:2,lowerCoin:1,higherPlayerId:'A',lowerPlayerId:'B',comparison,passed:comparison<=0}]}};
+  };
+  for(const [a,b,verdict,ranks] of [[10,11,'correct',['10','J']],[11,10,'incorrect',['J','10']],[11,11,'correct tied',[]]]){
+    for(const stage of ['compare','summary','detail']){
+      const output=await renderScreen(v=>{
+        v.inRoom.value=true;v.playerId.value='A';
+        v.presentation.value=stage==='compare'?'compare':'summary';
+        Object.assign(v.state,snapshot(a,b));
+        v.verdictVisible.value=true;
+        if(stage==='detail')v.toggleComparisonDetail(0);
+      });
+      const count=stage==='detail'?2:1;
+      assert.equal(output.split('class="hand-comparison resolved '+verdict+'"').length-1,count);
+      assert.deepEqual([...output.matchAll(/data-rank="([^"]+)"/g)].map(m=>m[1]),Array(count).fill(ranks).flat());
+      assert.equal((output.match(/\bdecisive\b/g)||[]).length,(a===b?10:2)*count);
+      assert.doesNotMatch(output,/class="failure-copy"|class="compare-reason"/);
+    }
+  }
+  const unrevealed=await renderScreen(v=>{
+    v.inRoom.value=true;v.playerId.value='A';v.presentation.value='compare';Object.assign(v.state,snapshot(10,11));
+  });
+  assert.doesNotMatch(unrevealed,/data-rank=|\bdecisive\b|hand-comparison resolved/);
+});
+
+test('the rulebook describes spectators, comparison colors, and the separate skip controls',async()=>{
+  const room=await renderScreen(v=>{v.panel.value='rules';v.goRulePage(7);});
+  assert.match(room,/观战者能看全桌手牌.*也能发消息/);
+  assert.match(room,/5 分钟/);
+  const reveal=await renderScreen(v=>{v.panel.value='rules';v.goRulePage(6);});
+  assert.match(reveal,/绿色 ✓.*红色 ×/);
+  assert.match(reveal,/只跳过自己的动画/);
+});
+
+test('practice is local, supports retry, and shows only the deciding cards in green or red', async () => {
+  const run = (v, choice) => {
+    v.extras.practice();
+    for (const n of [2,2,1,1,2,choice]) v.extras.choose(n);
+    assert.equal(v.inRoom.value,false);
+    assert.equal(v.extras.lesson.detail.passed,choice===2);
+  };
+  const fail = await renderScreen(v=>run(v,1));
+  assert.match(fail,/hand-comparison resolved incorrect/);
+  assert.equal((fail.match(/data-rank="(10|J)"/g)||[]).length,2);
+  assert.match(fail,/重选硬币/);
+  const pass = await renderScreen(v=>{
+    run(v,1);
+    v.extras.practice(true);
+    assert.equal(v.extras.practiceStep,5);
+    v.extras.choose(2);
+  });
+  assert.match(pass,/hand-comparison resolved correct/);
+  assert.equal((pass.match(/data-rank="(10|J)"/g)||[]).length,2);
+});
+
+test('invitation panel preselects an open role and offers no links for full seats',async()=>{
+  const browser = {location:{href:'http://127.0.0.1:3000/?key=hidden',hostname:'127.0.0.1'},qrcode:require('qrcode-generator')};
+  const invite = (v, spectators) => {
+    v.inRoom.value=true;
+    v.roomId.value='123ABC';
+    v.state.options.spectatorSlots=1;
+    v.state.phase='ROUND_1_COINS';
+    v.state.spectators=spectators;
+    v.extras.invite();
+  };
+  const open = await renderScreen(v=>invite(v,[]),undefined,{window:browser});
+  assert.match(open,/room=123ABC&amp;role=SPECTATOR/);
+  assert.match(open,/观战邀请二维码/);
+  assert.match(open,/本机地址/);
+  assert.doesNotMatch(open,/key=hidden|复制玩家链接/);
+  const full = await renderScreen(v=>invite(v,['s']),undefined,{window:browser});
+  assert.match(full,/暂无空位/);
+  assert.doesNotMatch(full,/邀请二维码|复制观战链接/);
+});
+
+test('guess review keeps all marked teammates and both card columns in one focusable list',async()=>{
+  for(const count of [4,8]){
+    const result={...playerResult(count),roundId:4,lastHandId:4};
+    const html=await renderScreen(v=>{
+      v.inRoom.value=true;v.connected.value=true;v.playerId.value='甲';v.roomId.value='ABC123';
+      Object.assign(v.state,{phase:'ROUND_4_COINS',players:result.players,options:{...v.state.options,handCardCount:3}});
+      for(const entry of result.finalHands){
+        entry.holeCards=['s','d','h'].map(suit=>({rank:entry.coin+1,suit}));
+        if(entry.playerId==='甲')continue;
+        v.openMark(entry.playerId);
+        v.markDraft.category='三条';
+        for(const card of entry.holeCards)v.toggleMarkCard(card);
+        v.saveMark();
+      }
+      Object.assign(v.state,result);
+      v.presentation.value='summary';
+      v.extras.sync(result,false);
+      v.extras.replay();
+      v.extras.seeGuesses=true;
+    });
+    const list=html.match(/<section class="guess-rows"[^>]*tabindex="0"[^>]*>([\s\S]*?)<\/section>/)?.[1];
+    assert.ok(list);
+    assert.match(list,/class="guess-labels".*队友.*我的猜牌.*实际手牌/);
+    assert.equal((list.match(/class="guess-row"/g)||[]).length,count-1);
+    assert.equal((list.match(/class="playing-card/g)||[]).length,(count-1)*6);
+    assert.doesNotMatch(list,/仅自己可见|guess-stats/);
+  }
+});
+
+test('eight-seat replay stage switching keeps live scores intact and only offers guesses to players',async()=>{
+  for (const stage of [0,1,2,3,4,5]) {
+    const html=await renderScreen(v=>{
+      v.inRoom.value=true;v.playerId.value='甲';v.presentation.value='summary';
+      Object.assign(v.state,playerResult(8));
+      v.extras.replay();
+      v.extras.selectStage(stage);
+      assert.equal(v.presentation.value,'summary');
+      assert.equal(v.state.failureCount,1);
+    });
+    const replay = html.split('aria-label="牌局复盘"')[1];
+    assert.match(replay,/我的猜牌/);
+    assert.equal((replay.match(/class="replay-best"/g)||[]).length,stage===4?8:0);
+    if(stage===5) {
+      assert.match(replay,/hand-comparison resolved incorrect/);
+      assert.match(replay,/相邻比较/);
+    }
+  }
+  const watcher=await renderScreen(v=>{
+    v.inRoom.value=true;v.role.value='SPECTATOR';v.presentation.value='summary';
+    Object.assign(v.state,playerResult(8));v.extras.replay();
+  });
+  assert.doesNotMatch(watcher,/我的猜牌/);
 });

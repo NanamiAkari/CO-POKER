@@ -35,11 +35,13 @@ class RoomManager {
   }
   create(options = {}) {
     options = validateOptions(options);
-    const id = crypto.randomBytes(3).toString('hex').toUpperCase();
+    let id;
+    do { id = crypto.randomBytes(3).toString('hex').toUpperCase(); } while (this.rooms.has(id));
     const room = {
       id,
       hostId: null,
       clients: new Map(),
+      seats: new Map(),
       spectators: [],
       game: null,
       bots: [],
@@ -53,7 +55,39 @@ class RoomManager {
   get(id) { return this.rooms.get(id); }
 }
 
-function createServer({ port = 0, host = '127.0.0.1', manager = new RoomManager(), heartbeatIntervalMs = 25000, botOptions = {} } = {}) {
+// Audio players (including Safari) can probe a few bytes or seek into a
+// track. Stream only the requested bytes without blocking the game loop.
+function serveMusic(req, res, file) {
+  const { size } = fs.statSync(file);
+  const headers = {
+    'Content-Type': 'audio/mpeg', 'Accept-Ranges': 'bytes',
+    'Cache-Control': 'public, max-age=300, must-revalidate', 'X-Content-Type-Options': 'nosniff'
+  };
+  const range = /^bytes=(\d*)-(\d*)$/i.exec(req.headers.range || '');
+  let start = 0, end = size - 1;
+  const partial = range && (range[1] || range[2]);
+  if (partial) {
+    if (range[1]) {
+      start = Number(range[1]);
+      if (range[2]) end = Math.min(end, Number(range[2]));
+    } else start = Math.max(0, size - Number(range[2]));
+    if (start > end) {
+      res.writeHead(416, { ...headers, 'Content-Range': 'bytes */' + size });
+      return res.end();
+    }
+    headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+  }
+  res.writeHead(partial ? 206 : 200, { ...headers, 'Content-Length': end - start + 1 });
+  if (req.method === 'HEAD') return res.end();
+  const stream = fs.createReadStream(file, { start, end });
+  res.on('close', () => stream.destroy());
+  stream.on('error', () => res.destroy());
+  stream.pipe(res);
+}
+
+const seatEffects = new Set(['cappuccino', 'egg', 'slipper']);
+const isTomato = type => type === 'THROW_TOMATO' || type === 'TOMATO_THROW';
+function createServer({ port = 0, host = '127.0.0.1', manager = new RoomManager(), heartbeatIntervalMs = 25000, reconnectGraceMs = 300000, botOptions = {} } = {}) {
   const httpServer = http.createServer((req, res) => {
     if (req.url === '/health' || req.url === '/api/health') { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ service: 'cooperative-poker', status: 'ok' })); }
     const requestUrl = new URL(req.url, 'http://localhost');
@@ -61,10 +95,11 @@ function createServer({ port = 0, host = '127.0.0.1', manager = new RoomManager(
     const file = path.join(__dirname, '..', 'public', requested.replace(/^\//, ''));
     if (!file.startsWith(path.join(__dirname, '..', 'public'))) { res.writeHead(400); return res.end('Bad request'); }
     try {
-      const content = fs.readFileSync(file);
+      if (file.endsWith('.mp3')) return serveMusic(req, res, file);
+      const content = fs.readFileSync(requested === '/vendor/qrcode.js' ? require.resolve('qrcode-generator') : file);
       const type = ({ '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
         '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
-        '.webp': 'image/webp', '.gif': 'image/gif', '.wav': 'audio/wav', '.mp3': 'audio/mpeg',
+        '.webp': 'image/webp', '.gif': 'image/gif', '.wav': 'audio/wav',
         '.ogg': 'audio/ogg' })[path.extname(file).toLowerCase()] || 'application/octet-stream';
       const cacheControl = file.endsWith('.html') || file.endsWith('app.js') || file.endsWith('.css')
         ? 'no-cache, must-revalidate'
@@ -92,18 +127,16 @@ function createServer({ port = 0, host = '127.0.0.1', manager = new RoomManager(
   heartbeat.unref();
   wss.on('close', () => clearInterval(heartbeat));
   const send = (ws, type, payload = {}) => { if (ws.readyState === 1) ws.send(JSON.stringify({ type, ...payload })); };
-  const tomatoError = (code, message) => { const error = new Error(message); error.code = code; return error; };
-  // Tomato throws are intentionally unthrottled: every click is a transient
-  // room event, and each client owns the pacing and cleanup of the flight it
-  // renders. Nothing here touches or releases game state.
-  const createTomatoAction = (senderId, targetId) => ({
-    actionId: `tomato-${crypto.randomBytes(9).toString('hex')}`,
-    fromPlayerId: senderId,
-    toPlayerId: targetId,
-    timestamp: Date.now()
-  });
+  const paused = room => [...room.seats.values()].some(seat => seat.until);
+  const botsCanRun = room => !paused(room) && (Boolean(room.game.lastResult) ||
+    [...room.seats.values()].every(seat => seat.readyRound === room.game.roundId));
   const state = (room, viewer) => ({
     roomId: room.id, hostId: room.hostId, options: room.options, maxPlayers: MAX_PLAYERS,
+    handOptions: room.game?.handOptions || null,
+    roundId: room.game?.roundId || 0,
+    lastHandId: room.game?.lastHand?.roundId || 0,
+    offlinePlayers: [...room.seats].filter(([, seat]) => seat.until)
+      .map(([id, seat]) => ({ id, remainingMs: Math.max(0, seat.until - Date.now()) })),
     phase: room.game?.phase || PHASES.WAITING,
     successCount: room.game?.successCount || 0, failureCount: room.game?.failureCount || 0,
     rematchConfirmed: room.game ? [...room.game.rematchConfirmed] : [],
@@ -129,26 +162,33 @@ function createServer({ port = 0, host = '127.0.0.1', manager = new RoomManager(
     // expose only their own hole cards (until final reveal), and the shared
     // top-level state must never contain private cards.
     const spectator = client.role === 'SPECTATOR' && game;
+    const publicHistory = (game?.handOptions || room.options).historyVisibility === 'all';
     const reveal = game && [PHASES.FINAL_REVEAL, PHASES.SETTLEMENT, PHASES.GAME_OVER].includes(game.phase);
     const privateView = own ? game.getPlayerView(client.id) : spectator ? {
       communityCards: game.communityCards.slice(), ownHoleCards: [], ownEstimatedHand: null, coinHistory: [],
       players: game.players.map(p => ({
         id: p.id,
         currentCoin: p.currentCoin,
-        coinHistory: room.options.historyVisibility === 'all' ? p.coinHistory.slice() : [],
+        coinHistory: publicHistory ? p.coinHistory.slice() : [],
         holeCards: p.holeCards.slice()
       }))
     } : {
       communityCards: game?.communityCards || [], ownHoleCards: [], ownEstimatedHand: null, coinHistory: [],
-      ...(game ? { players: game.players.map(p => ({ id: p.id, currentCoin: p.currentCoin, coinHistory: room.options.historyVisibility === 'all' ? p.coinHistory.slice() : [] })) } : {})
+      ...(game ? { players: game.players.map(p => ({ id: p.id, currentCoin: p.currentCoin, coinHistory: publicHistory ? p.coinHistory.slice() : [] })) } : {})
     };
     return { ...state(room, client), ...privateView,
       finalHands: reveal ? game.players.map(p => ({ playerId: p.id, coin: p.currentCoin, holeCards: p.holeCards, hand: p.finalHand })) : [],
       result: game?.lastResult || null
     };
   };
-  const broadcast = (room, type, payload = {}) => {
-    room.clients.forEach(client => { if (client.readyState === 1) send(client, type, { ...payload, state: viewFor(room, client) }); });
+  const broadcast = (room, type, payload = {}, except = null) => {
+    room.clients.forEach(client => {
+      if (client === except || client.readyState !== 1) return;
+      const message = { ...payload, state: viewFor(room, client) };
+      // Recovery credentials are private to one connection, never in the shared snapshot or replay.
+      if (type === 'GAME_STARTED' && client.role === 'PLAYER') message.resumeToken = room.seats.get(client.id).token;
+      send(client, type, message);
+    });
     room.botDriver?.sync();
   };
   const humanPlayerIds = room => [...room.clients.values()].filter(c => c.role === 'PLAYER').map(c => c.id);
@@ -163,6 +203,9 @@ function createServer({ port = 0, host = '127.0.0.1', manager = new RoomManager(
   };
   const detach = ws => { ws.room = null; ws.id = null; ws.role = null; };
   const closeRoom = (room, reason) => {
+    if (manager.get(room.id) !== room) return;
+    for (const seat of room.seats.values()) clearTimeout(seat.timer);
+    room.seats.clear();
     room.botDriver?.stop();
     room.botDriver = null;
     room.bots = [];
@@ -185,11 +228,46 @@ function createServer({ port = 0, host = '127.0.0.1', manager = new RoomManager(
     room.spectators = room.spectators.filter(spectator => spectator !== id);
     detach(ws);
     if (explicit) send(ws, 'ROOM_LEFT', { roomId: room.id });
-    if (room.game && wasPlayer) return closeRoom(room, explicit ? 'PLAYER_LEFT' : 'PLAYER_DISCONNECTED');
+    if (room.game && wasPlayer) {
+      const seat = room.seats.get(id);
+      if (explicit || !seat) return closeRoom(room, explicit ? 'PLAYER_LEFT' : 'PLAYER_DISCONNECTED');
+      seat.readyRound = null;
+      seat.until = Date.now() + reconnectGraceMs;
+      seat.timer = setTimeout(() => {
+        if (seat.until) closeRoom(room, 'RECONNECT_TIMEOUT');
+      }, reconnectGraceMs);
+      seat.timer.unref();
+      return broadcast(room, 'ROOM_STATE');
+    }
     if (room.hostId === id) room.hostId = humanPlayerIds(room)[0] || null;
     if (!room.hostId) return closeRoom(room, 'NO_PLAYERS');
     broadcast(room, 'ROOM_STATE');
   };
+  function resumeRoom(ws, room, msg) {
+    const seat = room?.seats.get(msg.playerId);
+    if (ws.room || !seat || seat.token !== msg.resumeToken || (seat.until && Date.now() >= seat.until)) {
+      return send(ws, 'RESUME_REJECTED');
+    }
+    // On refresh the new socket can arrive before the old socket closes.
+    // Detach the previous owner first so its close event cannot pause this seat.
+    const old = room.clients.get(msg.playerId);
+    if (old) {
+      send(old, 'SESSION_REPLACED');
+      room.chat.forget(old);
+      detach(old);
+      old.close();
+    }
+    clearTimeout(seat.timer);
+    seat.until = null;
+    seat.timer = null;
+    seat.readyRound = null;
+    ws.id = msg.playerId;
+    ws.role = 'PLAYER';
+    ws.room = room;
+    room.clients.set(ws.id, ws);
+    send(ws, 'ROOM_RESUMED', { roomId: room.id, state: viewFor(room, ws), chatHistory: room.chat.history });
+    broadcast(room, 'ROOM_STATE', {}, ws);
+  }
   wss.on('connection', ws => {
     ws.isAlive = true;
     ws.on('pong', () => { ws.isAlive = true; });
@@ -210,26 +288,30 @@ function createServer({ port = 0, host = '127.0.0.1', manager = new RoomManager(
           for (const client of room.clients.values()) send(client, 'CHAT_MESSAGE', { roomId: room.id, message });
           return;
         }
-        // THROW_TOMATO is the client request. TOMATO_THROW is accepted as a
-        // backwards-compatible alias for clients that used the event name
-        // before the request/event names were separated; it is never echoed
-        // back as a request and the server still derives the sender itself.
-        if (msg.type === 'THROW_TOMATO' || msg.type === 'TOMATO_THROW') {
+        if (isTomato(msg.type) || msg.type === 'SEAT_ACTION') {
+          // Preserve the original tomato wire format for existing clients.
+          const legacy = isTomato(msg.type);
+          const kind = legacy ? 'tomato' : msg.kind;
+          const fail = (code, message) => {
+            throw Object.assign(new Error(message), { code: (legacy ? 'TOMATO_' : 'SEAT_ACTION_') + code });
+          };
           const room = manager.get(msg.roomId);
-          if (!room) throw tomatoError('TOMATO_ROOM_NOT_FOUND', '房间已结束');
-          if (ws.room !== room || room.clients.get(ws.id) !== ws) throw tomatoError('TOMATO_NOT_MEMBER', '请先加入这个房间');
-          // Spectators can watch the table but cannot interact with players.
-          if (ws.role !== 'PLAYER') throw tomatoError('TOMATO_SPECTATOR', '观战者不能投掷番茄');
+          if (!room) fail('ROOM_NOT_FOUND', '房间已结束');
+          if (ws.room !== room || room.clients.get(ws.id) !== ws) fail('NOT_MEMBER', '请先加入这个房间');
+          if (ws.role !== 'PLAYER') fail('SPECTATOR', '观战者不能发起座位互动');
+          if (!legacy && !seatEffects.has(kind)) fail('INVALID_KIND', '不支持这种互动');
           const targetId = typeof msg.targetPlayerId === 'string' ? msg.targetPlayerId.trim()
             : typeof msg.toPlayerId === 'string' ? msg.toPlayerId.trim()
               : typeof msg.action?.toPlayerId === 'string' ? msg.action.toPlayerId.trim() : '';
-          if (!targetId) throw tomatoError('TOMATO_INVALID_TARGET', '请选择目标玩家');
-          if (targetId === ws.id) throw tomatoError('TOMATO_SELF_TARGET', '不能向自己投掷番茄');
-          if (!isRoomPlayer(room, targetId)) throw tomatoError('TOMATO_UNKNOWN_TARGET', '目标玩家不在房间内');
-          const action = createTomatoAction(ws.id, targetId);
-          // This is deliberately a room event without a state snapshot. The
-          // client owns the animation and the game state remains untouched.
-          for (const client of room.clients.values()) send(client, 'TOMATO_THROW', { roomId: room.id, action });
+          if (!targetId) fail('INVALID_TARGET', '请选择目标玩家');
+          if (targetId === ws.id) fail('SELF_TARGET', '不能向自己发起互动');
+          if (!isRoomPlayer(room, targetId)) fail('UNKNOWN_TARGET', '目标玩家不在房间内');
+          const action = {
+            actionId: kind + '-' + crypto.randomBytes(9).toString('hex'),
+            fromPlayerId: ws.id, toPlayerId: targetId, timestamp: Date.now()
+          };
+          if (!legacy) action.kind = kind;
+          for (const client of room.clients.values()) send(client, legacy ? 'TOMATO_THROW' : 'SEAT_ACTION', { roomId: room.id, action });
           return;
         }
         if (msg.type === 'CREATE_ROOM') {
@@ -239,22 +321,39 @@ function createServer({ port = 0, host = '127.0.0.1', manager = new RoomManager(
           room.hostId = id; ws.room = room; ws.id = id; ws.role = 'PLAYER'; room.clients.set(id, ws);
           return send(ws, 'ROOM_CREATED', { roomId: room.id, state: viewFor(room, ws), chatHistory: [] });
         }
-        const room = manager.get(msg.roomId); if (!room) throw new Error('Room not found');
+        const room = manager.get(msg.roomId);
+        if (msg.type === 'RESUME_ROOM') return resumeRoom(ws, room, msg);
+        if (!room) throw new Error('Room not found');
         if (msg.type === 'JOIN_ROOM') {
           if (ws.room) throw new Error('Leave the current room first');
           const id = playerName(msg.playerId);
-          if (room.clients.has(id) || room.bots.includes(id)) throw new Error('Player name is already in use');
+          if (room.clients.has(id) || room.seats.has(id) || room.bots.includes(id)) throw new Error('Player name is already in use');
           if (msg.role !== undefined && !['PLAYER', 'SPECTATOR'].includes(msg.role)) throw new Error('Invalid role');
           const role = msg.role || 'PLAYER';
           if (role === 'PLAYER' && room.game) throw new Error('Game already started');
           if (role === 'PLAYER' && lobbyPlayerIds(room).length >= MAX_PLAYERS) throw new Error('Player positions are full');
-          if (role === 'SPECTATOR' && room.spectators.length >= room.options.spectatorSlots) throw new Error('Spectator positions are full');
+          // Do not open extra seats on a completed hand or overbook the next deal.
+          const spectatorLimit = Math.min(room.options.spectatorSlots, room.game?.handOptions?.spectatorSlots ?? MAX_PLAYERS);
+          if (role === 'SPECTATOR' && room.spectators.length >= spectatorLimit) throw new Error('Spectator positions are full');
           ws.room = room; ws.id = id; ws.role = role; room.clients.set(id, ws);
           if (role === 'SPECTATOR') room.spectators.push(id);
           return broadcast(room, 'ROOM_STATE', { roomId: room.id, chatHistory: room.chat.history });
         }
         if (ws.room !== room || room.clients.get(ws.id) !== ws) throw new Error('Not a member of this room');
         if (msg.type === 'LEAVE_ROOM') return leaveRoom(ws, true);
+        if (msg.type === 'ROUND_READY') {
+          const seat = room.seats.get(ws.id);
+          if (!seat || ws.role !== 'PLAYER') throw new Error('Only a seated player can be ready');
+          if (room.game.lastResult || msg.roundId !== room.game.roundId || seat.readyRound === msg.roundId) return;
+          seat.readyRound = msg.roundId;
+          if (botsCanRun(room)) room.botDriver?.sync();
+          return;
+        }
+        if (msg.type === 'GET_LAST_HAND') {
+          const hand = room.game?.getLastHand(ws.role === 'PLAYER' ? ws.id : null) || null;
+          return send(ws, 'LAST_HAND', { roomId: room.id, hand });
+        }
+        if (paused(room) && msg.type !== 'GET_REPLAY') throw new Error('有玩家正在重连，牌局已暂停');
         if (msg.type === 'ADD_BOT') {
           if (ws.id !== room.hostId || ws.role !== 'PLAYER') throw new Error('Only host can add bots');
           if (room.game) throw new Error('Bots can only be added before the game starts');
@@ -279,7 +378,10 @@ function createServer({ port = 0, host = '127.0.0.1', manager = new RoomManager(
           const players = lobbyPlayerIds(room);
           room.game = new GameRoom({ ...room.options, players, botIds: room.bots });
           room.game.start();
-          room.botDriver = new BotDriver({ room, onChange: (payload = {}) => broadcast(room, 'ROOM_STATE', payload), ...botOptions });
+          for (const player of humanPlayerIds(room)) {
+            room.seats.set(player, { token: crypto.randomBytes(32).toString('hex'), readyRound: null, until: null, timer: null });
+          }
+          room.botDriver = new BotDriver({ room, onChange: (payload = {}) => broadcast(room, 'ROOM_STATE', payload), ...botOptions, canRun: () => botsCanRun(room) });
           return broadcast(room, 'GAME_STARTED');
         }
         if (msg.type === 'UPDATE_ROOM_OPTIONS') {
@@ -302,8 +404,9 @@ function createServer({ port = 0, host = '127.0.0.1', manager = new RoomManager(
           return broadcast(room, 'ROOM_OPTIONS_UPDATED');
         }
         if (msg.type === 'GET_REPLAY') {
-          const visibility = room.options.historyVisibility;
+          let visibility = room.options.historyVisibility;
           const events = (room.game?.getReplay() || []).flatMap(event => {
+            if (event.type === 'GAME_STARTED') visibility = event.payload.historyVisibility;
             if (visibility === 'all') return [event];
             const selfOnly = visibility === 'self' && ws.role === 'PLAYER';
             if (['COIN_MOVED', 'COIN_RETURNED'].includes(event.type) && !(selfOnly && (event.payload.toPlayer === ws.id || event.payload.player === ws.id))) return [];
@@ -315,8 +418,13 @@ function createServer({ port = 0, host = '127.0.0.1', manager = new RoomManager(
         if (ws.role !== 'PLAYER') throw new Error('Spectators cannot perform player actions');
         if (!room.game) throw new Error('Game has not started');
         let coinAction = null;
+        if (msg.type === 'MOVE_COIN' || msg.type === 'RETURN_COIN') {
+          if (room.game.lastResult) throw new Error('Coin selection is closed');
+          if (msg.roundId !== room.game.roundId) throw new Error('这一轮已经结束，请按当前牌面重新选币');
+        }
         if (msg.type === 'MOVE_COIN') {
           coinAction = { type: 'MOVE', coin: msg.coin, fromPlayerId: room.game.coinTable?.owners.get(msg.coin) || null, toPlayerId: ws.id };
+          if (coinAction.fromPlayerId !== (msg.fromPlayerId || null)) throw new Error('Invalid source player');
           room.game.moveCoin(msg.coin, ws.id, msg.fromPlayerId || null);
         } else if (msg.type === 'RETURN_COIN') {
           coinAction = { type: 'RETURN', coin: msg.coin, fromPlayerId: ws.id, toPlayerId: null };
@@ -334,16 +442,21 @@ function createServer({ port = 0, host = '127.0.0.1', manager = new RoomManager(
           clientMessageId: typeof msg.clientMessageId === 'string' ? msg.clientMessageId : null,
           code: error.code || 'CHAT_INVALID_MESSAGE', message: error.message
         });
-        if (msg?.type === 'THROW_TOMATO' || msg?.type === 'TOMATO_THROW') return send(ws, 'TOMATO_ERROR', {
+        if (isTomato(msg?.type) || msg?.type === 'SEAT_ACTION') return send(ws, isTomato(msg.type) ? 'TOMATO_ERROR' : 'SEAT_ACTION_ERROR', {
           roomId: typeof msg.roomId === 'string' ? msg.roomId : null,
-          code: error.code || 'TOMATO_INVALID_MESSAGE', message: error.message
+          code: error.code || (isTomato(msg.type) ? 'TOMATO_INVALID_MESSAGE' : 'SEAT_ACTION_INVALID_MESSAGE'), message: error.message
         });
         send(ws, 'ERROR', { message: error.message });
       }
     });
     ws.on('close', () => leaveRoom(ws));
   });
-  return { httpServer, wss, manager, listen: () => new Promise(resolve => httpServer.listen(port, host, () => resolve(httpServer.address()))), close: () => new Promise(resolve => { clearInterval(heartbeat); wss.clients.forEach(client => client.terminate()); wss.close(() => httpServer.close(resolve)); }) };
+  return { httpServer, wss, manager, listen: () => new Promise(resolve => httpServer.listen(port, host, () => resolve(httpServer.address()))), close: () => new Promise(resolve => {
+    clearInterval(heartbeat);
+    for (const room of manager.rooms.values()) closeRoom(room, 'SERVER_CLOSED');
+    wss.clients.forEach(client => client.terminate());
+    wss.close(() => httpServer.close(resolve));
+  }) };
 }
 
 if (require.main === module) createServer({ host: process.env.HOST || '0.0.0.0', port: Number(process.env.PORT || 3000) }).listen().then(address => console.log(`Poker server listening on ${address.address}:${address.port}`));

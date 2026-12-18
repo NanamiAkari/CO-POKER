@@ -1,10 +1,5 @@
-/*
- * Tomato action sound.
- *
- * Two short CC0 recordings are fetched once and decoded through the shared
- * audio context: a quick throw whoosh at launch and a wet splat on impact.
- * See public/assets/CREDITS.md for provenance and edits.
- */
+/* Seat actions share an audio context, phase volume controls and voice limits.
+ * See public/assets/CREDITS.md for the sources of the short recordings. */
 (() => {
   'use strict';
 
@@ -36,13 +31,17 @@
     const sources = {
       impact: typeof options.splatSrc === 'string' && options.splatSrc ? options.splatSrc : DEFAULT_SPLAT_SRC,
       throw: typeof options.throwSrc === 'string' && options.throwSrc ? options.throwSrc : DEFAULT_THROW_SRC,
+      clink: '/assets/cup-clink.wav',
+      cappuccino: '/assets/coffee-pour.wav',
+      egg: '/assets/egg-crack.wav',
+      slipper: '/assets/slipper-slap.wav',
     };
     const fetchImpl = typeof options.fetch === 'function'
       ? options.fetch
       : typeof fetch === 'function' ? fetch : null;
-    let buffers = { impact: null, throw: null };
+    let buffers = {};
     let bufferContext = null;
-    const loading = { impact: null, throw: null };
+    const loading = {};
     const active = new Set();
 
     function context() {
@@ -94,7 +93,7 @@
         .then(decoded => {
           if (decoded) {
             if (bufferContext !== audioContext) {
-              buffers = { impact: null, throw: null };
+              buffers = {};
               bufferContext = audioContext;
             }
             buffers[kind] = decoded;
@@ -108,8 +107,7 @@
 
     function preload() {
       if (!enabled(options)) return Promise.resolve(false);
-      return Promise.all([load('impact'), load('throw')])
-        .then(([impact, thrown]) => Boolean(impact && thrown));
+      return Promise.all(Object.keys(sources).map(load)).then(list => list.every(Boolean));
     }
 
     // Call this from the click/tap that enables sound. The promise is always
@@ -150,15 +148,15 @@
       const value = Number(source);
       return Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : fallback;
     }
-    function play(kind, gainValue) {
+    function play(kind, gainValue, sample = kind) {
       // Do these checks before asking for a context; some AudioContext
       // factories are expensive and must not run while sound is disabled.
       if (!enabled(options) || !visible(options)) return false;
       const audioContext = context();
       if (!audioContext || audioContext.state !== 'running') return false;
-      const audioBuffer = buffers[kind];
+      const audioBuffer = buffers[sample];
       if (!audioBuffer || bufferContext !== audioContext) {
-        void load(kind);
+        void load(sample);
         return false;
       }
       if (activeFor(kind) >= MAX_CONCURRENT) return false;
@@ -178,13 +176,13 @@
           source.connect(audioContext.destination);
         }
         const entry = { source, gain, kind };
-        active.add(entry);
         source.onended = () => {
           active.delete(entry);
           try { source.disconnect?.(); } catch (_) { /* best effort */ }
           try { gain?.disconnect?.(); } catch (_) { /* best effort */ }
         };
         source.start(0);
+        active.add(entry);
         return true;
       } catch (_) {
         if (source) {
@@ -197,12 +195,13 @@
       }
     }
 
-    function playImpact() {
-      return play('impact', IMPACT_GAIN);
+    function playImpact(effect) {
+      const key = ['egg', 'slipper', 'cappuccino'].includes(effect) ? effect : 'impact';
+      return play('impact', IMPACT_GAIN, key);
     }
 
-    function playThrow() {
-      return play('throw', THROW_GAIN);
+    function playThrow(effect) {
+      return effect === 'cappuccino' ? play('throw', 0.28, 'clink') : play('throw', THROW_GAIN);
     }
 
     function reset() {

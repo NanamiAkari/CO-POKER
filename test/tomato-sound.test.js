@@ -58,7 +58,7 @@ function fakeFetch({ ok = true, failFor = null } = {}) {
   return impl;
 }
 
-test('prime preloads both the throw and impact recordings and caches them', async () => {
+test('prime preloads all seat action recordings and caches them', async () => {
   const context = fakeContext({ state: 'suspended' });
   const fetchImpl = fakeFetch();
   const sound = TomatoSound.create({ getContext: () => context, fetch: fetchImpl });
@@ -66,18 +66,18 @@ test('prime preloads both the throw and impact recordings and caches them', asyn
   assert.equal(await sound.prime(), true);
   assert.equal(context.resumes, 1);
   assert.equal(await sound.preload(), true);
-  assert.equal(fetchImpl.calls.length, 2);
+  assert.equal(fetchImpl.calls.length, 6);
   assert.ok(fetchImpl.calls.some(url => /tomato-splat\.wav/.test(url)));
   assert.ok(fetchImpl.calls.some(url => /tomato-throw\.wav/.test(url)));
-  assert.equal(context.decodes, 2);
+  assert.equal(context.decodes, 6);
 
   assert.equal(sound.playThrow(), true);
   assert.equal(sound.playImpact(), true);
   assert.match(context.sources[0].buffer.url, /tomato-throw\.wav/);
   assert.match(context.sources[1].buffer.url, /tomato-splat\.wav/);
   assert.equal(await sound.preload(), true);
-  assert.equal(fetchImpl.calls.length, 2, 'both decoded buffers are cached');
-  assert.equal(context.decodes, 2, 'each recording is decoded once');
+  assert.equal(fetchImpl.calls.length, 6, 'all decoded buffers are cached');
+  assert.equal(context.decodes, 6, 'each recording is decoded once');
 });
 
 test('prime swallows autoplay rejection without throwing', async () => {
@@ -113,13 +113,13 @@ test('the first action warms only the requested asset and later voices are cappe
   const sound = TomatoSound.create({ getContext: () => context, fetch: fetchImpl });
   assert.equal(sound.playThrow(), false, 'the very first throw starts the download instead of waiting');
   assert.equal(await sound.preload(), true);
-  assert.equal(fetchImpl.calls.length, 2);
+  assert.equal(fetchImpl.calls.length, 6);
   assert.equal(sound.playImpact(), true);
   assert.equal(sound.playThrow(), true);
   for (let index = 0; index < 4; index += 1) sound.playThrow();
   for (let index = 0; index < 4; index += 1) sound.playImpact();
   assert.equal(sound.activeCount, 6, 'three impacts and three throws may overlap');
-  assert.equal(fetchImpl.calls.length, 2, 'both recordings are fetched once');
+  assert.equal(fetchImpl.calls.length, 6, 'all recordings are fetched once');
   context.sources[1].onended();
   assert.equal(sound.activeCount, 5);
   assert.equal(sound.playThrow(), true);
@@ -189,4 +189,21 @@ test('a missing recording degrades to silence without disabling the other record
   assert.equal(await soundWithBadDecode.preload(), false);
   assert.equal(soundWithBadDecode.playImpact(), false);
   assert.equal(soundWithBadDecode.playThrow(), false);
+});
+
+test('coffee clinks and pours, egg and slipper have separate impacts under a shared voice cap', async () => {
+  const context = fakeContext();
+  const fetchImpl = fakeFetch();
+  const sound = TomatoSound.create({ getContext: () => context, fetch: fetchImpl });
+  assert.equal(await sound.preload(), true);
+  assert.equal(sound.playThrow('cappuccino'), true);
+  assert.equal(sound.playImpact('cappuccino'), true);
+  assert.equal(sound.playImpact('egg'), true);
+  assert.equal(sound.playImpact('slipper'), true);
+  assert.equal(sound.playImpact(), false);
+  assert.deepEqual(context.sources.map(s => s.buffer.url), [
+    '/assets/cup-clink.wav', '/assets/coffee-pour.wav',
+    '/assets/egg-crack.wav', '/assets/slipper-slap.wav'
+  ]);
+  sound.reset();
 });

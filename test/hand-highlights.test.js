@@ -78,3 +78,15 @@ test('selected cards use glow styles and two-pair groups have separate colours',
   assert.notEqual(high, low, 'the two pairs need visually distinct glow colours');
   assert.match(css, /@keyframes hand-card-glow/);
 });
+
+test('comparison highlights share the slow breathing light, with steady colour for reduced motion', () => {
+  const css = fs.readFileSync(path.join(__dirname, '../public/hand-highlights.css'), 'utf8');
+  const settlement = fs.readFileSync(path.join(__dirname, '../public/settlement.css'), 'utf8');
+  assert.match(css,/\.decisive.+::before/);
+  assert.match(css,/animation: hand-card-glow 4\.4s ease-in-out/);
+  assert.match(css,/prefers-reduced-motion: reduce[\s\S]*animation: none/);
+  assert.match(css,/\.less-motion .*::before.*animation: none/);
+  assert.match(settlement,/\.hand-comparison\.correct .*--correct-glow/);
+  assert.match(settlement,/\.hand-comparison\.incorrect .*--incorrect-glow/);
+  assert.doesNotMatch(settlement,/content:\s*attr\(data-rank\)|\.decisive\s*\{[^}]*outline:/);
+});

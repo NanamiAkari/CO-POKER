@@ -12,7 +12,7 @@
 (() => {
   'use strict';
 
-  const DEFAULT_SRC = '/assets/bgm/match-point.mp3?v=20261127-match-point-cues';
+  const DEFAULT_SRC = '/assets/bgm/match-point.mp3?v=20261218-levels';
   const DEFAULT_GAIN = 0.5;
   const FADE_IN_MS = 1200;
   const FADE_OUT_MS = 600;
@@ -129,11 +129,13 @@
       const node = element();
       if (!node) return false;
       if (wanted) return true;
+      cancelFade();
       cancelUnlock();
       wanted = true;
       pendingPlay = false;
       const token = ++playToken;
-      try { node.muted = false; } catch (_) { /* ignore */ }
+      // Some mobile browsers ignore writes to volume but honor muted.
+      try { node.muted = targetVolume() === 0; } catch (_) { /* ignore */ }
       try { node.currentTime = 0; } catch (_) { /* not seekable before metadata */ }
       try { node.volume = 0; } catch (_) { /* ignore */ }
       try {
@@ -172,6 +174,7 @@
       const node = element();
       if (!node || typeof node.play !== 'function') return false;
       if (wanted && node.paused === false) return true;
+      if (!wanted && fadeTimer != null) return true;
       if (unlocking) return true;
       if (wanted) { wanted = false; pendingPlay = true; }
       if (unlocked) {
@@ -223,13 +226,13 @@
         try { audio.muted = false; } catch (_) { /* ignore */ }
         return;
       }
-      if (!wanted && audio.paused) {
+      if (audio.paused) {
+        cancelFade();
         wanted = false;
         try { audio.muted = false; } catch (_) { /* ignore */ }
         return;
       }
       wanted = false;
-      try { audio.muted = false; } catch (_) { /* ignore */ }
       const node = audio;
       fadeTo(0, fadeOutMs, () => { try { node.pause(); } catch (_) { /* ignore */ } });
     }
@@ -247,8 +250,7 @@
       try { audio.volume = 0; } catch (_) { /* ignore */ }
     }
 
-    // Fetch the track while the table is still one loss away from match point
-    // so the cue starts on the beat instead of buffering 6 MB at the moment.
+    // Warm the next score-specific track without disturbing active playback.
     function preload() {
       if (!enabled()) return false;
       if (wanted || preloaded) return true;
@@ -261,7 +263,9 @@
 
     function refreshVolume() {
       if (!audio || !wanted) return;
-      fadeTo(targetVolume(), 0);
+      const level = targetVolume();
+      try { audio.muted = level === 0; } catch (_) { /* ignore */ }
+      fadeTo(level, 0);
     }
 
     return {
