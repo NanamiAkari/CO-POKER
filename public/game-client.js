@@ -72,7 +72,6 @@
     const isHost=computed(()=>state.hostId===playerId.value);
     const isResult=computed(()=>Boolean(state.result));
     const resultPresented=computed(()=>['summary','table'].includes(presentation.value));
-    const pairSummary=computed(()=>resultPresented.value&&isResult.value&&state.phase!=='GAME_OVER');
     const displayedSuccessCount=computed(()=>Math.max(0,state.successCount-(state.result?.success&&!resultPresented.value?1:0)));
     const displayedFailureCount=computed(()=>Math.max(0,state.failureCount-(state.result&&!state.result.success&&!resultPresented.value?1:0)));
     const handCount=computed(()=>currentRules.value?.handCardCount || 2);
@@ -214,6 +213,8 @@
     const restRows=computed(()=>lifetimeRows.value.slice(3));
     const revealEntry=computed(()=>sortedFinalHands.value[revealIndex.value]);
     const comparison=computed(()=>state.result?.comparisons[compareIndex.value]);
+    const compareEntries=computed(()=>comparison.value?[comparison.value.higherPlayerId,comparison.value.lowerPlayerId].map(id=>state.finalHands.find(p=>p.playerId===id)).filter(Boolean):[]);
+    const comparisonSymbol=computed(()=>comparison.value?.comparison===0?'=':comparison.value?.comparison<0?'＜':'＞');
     const summaryEntry=computed(()=>sortedFinalHands.value[summaryIndex.value] || sortedFinalHands.value[0]);
     const comparisonSteps=computed(()=>(state.result?.comparisons || []).map((item,index)=>({
       ...item,index,
@@ -223,26 +224,11 @@
       symbol:item.comparison===0?'＝':item.comparison<0?'＜':'＞',
       resultLabel:item.comparison===0?'平局 · 顺序正确':item.passed?'由弱到强 · 顺序正确':'后一位牌力更弱 · 顺序错误'
     })));
-    const reviewIndex=ref(0);
-    const reviewSteps=computed(()=>state.result?.success?comparisonSteps.value:comparisonSteps.value.filter(step=>!step.passed));
-    const reviewStep=computed(()=>reviewSteps.value[reviewIndex.value]||reviewSteps.value[0]);
     const detailFor=step=>step&&window.SettlementDetails?.describe(step,state.finalHands);
-    const reviewDetail=computed(()=>detailFor(reviewStep.value));
-    const currentDetail=computed(()=>detailFor(comparison.value));
-    const actualOrder=computed(()=>window.SettlementDetails?.actualOrder(state.finalHands)||[]);
-    function changeReview(direction){
-      const total=reviewSteps.value.length;
-      if(!total)return;
-      closeComparisonDetail();
-      reviewIndex.value=(reviewIndex.value+direction+total)%total;
-    }
     const inspectedComparison=computed(()=>{
       const index=comparisonHover.value ?? comparisonFocus.value ?? comparisonPinned.value;
       return index===null?null:comparisonSteps.value.find(step=>step.index===index&&step.completed) || null;
     });
-    // The order row follows the enlarged pair while it is open, then returns
-    // to the comparison selected with the arrows.
-    const reviewedStep=computed(()=>presentation.value==='summary' ? inspectedComparison.value || reviewStep.value : null);
     const comparisonDetail=computed(()=>detailFor(inspectedComparison.value)||null);
     const activeSettlementPlayers=computed(()=>presentation.value==='select'&&revealEntry.value?[revealEntry.value.playerId]:presentation.value==='compare'&&comparison.value?[comparison.value.higherPlayerId,comparison.value.lowerPlayerId]:[]);
     function toggleComparisonDetail(index){if(comparisonPinned.value===index){closeComparisonDetail();return;}comparisonPinned.value=index;}
@@ -327,7 +313,7 @@
       return presentation.value==='table'?finalHandFor(id)?.holeCards?.[index]||null:null;
     }
     const historyLabel=computed(()=>({all:'历史公开',self:'历史仅自己可见',none:'隐藏历史'})[currentRules.value?.historyVisibility]);
-    const panelTitle=computed(()=>({practice:'新手练习',best:'最佳五张',invite:'邀请入座',replay:'牌局复盘',create:'创建房间',join:'加入房间',rules:'玩法手册',settings:'游戏设置','room-settings':'房间设置',mark:'标记玩家',leave:'离开牌桌'})[panel.value]);
+    const panelTitle=computed(()=>({practice:'新手练习',invite:'邀请入座',replay:'牌局复盘',create:'创建房间',join:'加入房间',rules:'玩法手册',settings:'游戏设置','room-settings':'房间设置',mark:'标记玩家',leave:'离开牌桌'})[panel.value]);
     const heroCards=[{rank:13,suit:'c'},{rank:14,suit:'h'},{rank:12,suit:'s'}];
     const rulePages=[
       {title:'游戏目标',topic:'目标',intro:'这是一款 2–8 人的合作游戏。每位玩家根据自己的手牌和公共牌，判断自己的牌力在全桌的排名。',items:[
@@ -365,9 +351,9 @@
       {title:'最终顺序如何判定',topic:'结算',intro:'按硬币从大到小依次揭示。后出现的牌组必须比前一位更大或相等，才算顺序正确。',example:true,items:[
         '例如三人局：3 号高牌、2 号一对、1 号两对。先比较 3 与 2，再比较 2 与 1，两个比较都通过，本局成功。',
         '如果 2 号是一对，而 1 号是高牌，最后一步变弱，本局失败。',
-        '在牌桌点队友头像可标记牌型或底牌。结算后打开“复盘”，可以逐轮回看，还能在“我的猜牌”核对标记。',
-        '绿色 ✓ 表示通过，红色 × 表示顺序排反。发光的是分出大小的关键牌，平局也通过。点击牌组可放大，用左右箭头切换。点「最佳五张」可以逐人看牌。'
-      ],note:'每局只计一次成败。“直接看结算”只跳过自己的动画，全桌跳过需所有玩家同意。'},
+        '平局通过；不要求每个人都严格大于前一位。悬停或点击顶部比较标记，可查看该组详细比较。',
+        '在牌桌点队友头像可标记牌型或底牌。结算后打开“本局复盘”，可逐轮回看并在“我的猜牌”核对标记。'
+      ],note:'每局只计一次成败。“直接跳过”只跳过自己的动画，“跳过全部比较”需全桌玩家同意。'},
       {title:'下一局与房间设置',topic:'房间',intro:'普通结算后，全体玩家选择“下一局”才重新发牌，成功和失败次数继续累计。',items:[
         '累计成功或失败达到房间设定的场次后，整场结束。全员选择“再来一场”会将成功、失败计数归零。观战者不参与确认。',
         '历史硬币显示每个已完成轮次锁定的选择。房主可设为所有人可见、仅本人可见、全部隐藏；历史选择不能修改，也不计入结算。',
@@ -812,7 +798,7 @@
         Object.assign(state,next);
         marksLocked.value=Boolean(next.result);
         extras.sync(next,true);
-        if(next.result){lastResultKey=resultKey(next);reviewIndex.value=0;finishReveal();}
+        if(next.result){lastResultKey=resultKey(next);finishReveal();}
         else {presentation.value='idle';completedComparisonCount.value=0;summaryIndex.value=0;recoverDealMusic();}
         await nextTick();
         if(live(epoch))announceReady();
@@ -837,7 +823,7 @@
       }
       const newHand=next.phase==='ROUND_1_COINS'&&oldPhase!==next.phase;
       const incoming=liveSkipState?.key===resultKey(next)?{...next,comparisonSkip:liveSkipState.completed,comparisonSkipVotes:[...liveSkipState.votes]}:next;
-      if(newHand&&['invite','replay','best'].includes(panel.value))closePanel();
+      if(newHand&&['invite','replay'].includes(panel.value))closePanel();
       Object.assign(state,incoming);applyLiveSkip();
       if(newHand)marksLocked.value=false;
       extras.sync(next,false);
@@ -878,7 +864,7 @@
       stopMatchPointCues();
     }
     async function playReveal(epoch){
-      completedComparisonCount.value=0;reviewIndex.value=0;closeComparisonDetail();
+      completedComparisonCount.value=0;closeComparisonDetail();
       personalSkip=false;
       const interrupted=()=>!live(epoch)||personalSkip||state.comparisonSkip;
       const pace=timings();
@@ -929,7 +915,7 @@
     watch(()=>state.options,()=>{if(panel.value==='room-settings'||!inRoom.value)syncRoomSettingsFromState();},{deep:true});
     onMounted(()=>{resize();restoreSeat();openInvitation();chat.loadChatStickers();window.addEventListener('resize',resize);document.addEventListener('fullscreenchange',resize);document.addEventListener('keydown',trapFocus);document.addEventListener('pointerdown',dismissTableOverlays,true);document.addEventListener('click',dismissTableOverlays,true);document.addEventListener('pointerup',unlockGameAudio,true);document.addEventListener('click',unlockGameAudio);document.addEventListener('change',unlockGameAudio);document.addEventListener('keydown',unlockGameAudio,true);document.getElementById('boot-status').hidden=true;});
     onBeforeUnmount(()=>{resetRoom('',{keepMarks:true,keepSeat:true});window.removeEventListener('resize',resize);document.removeEventListener('keydown',trapFocus);document.removeEventListener('fullscreenchange',resize);document.removeEventListener('pointerdown',dismissTableOverlays,true);document.removeEventListener('click',dismissTableOverlays,true);document.removeEventListener('pointerup',unlockGameAudio,true);document.removeEventListener('click',unlockGameAudio);document.removeEventListener('change',unlockGameAudio);document.removeEventListener('keydown',unlockGameAudio,true);});
-  return {extras,copyInvite,inRoom,portrait,revealing,skipForMe,pairSummary,reviewedStep,reviewIndex,reviewSteps,reviewStep,reviewDetail,actualOrder,currentDetail,changeReview,paused,reconnecting,offlinePlayers,offlineSeconds,panel,panelTitle,ruleStep,rulePages,goRulePage,ruleKey,prefs,roomSettings,seriesLengthPreset,customSeriesLength,seriesLengthPresets:SERIES_PRESETS,applySeriesLengthPreset,applyCustomSeriesLength,volumePercent,setVolume,name,joinCode,joinRole,playerId,role,roomId,connected,pending,busy,pendingCoins,coinLocked,fullscreen,state,scale,presentation,revealIndex,selectionLit,revealEntry,compareIndex,comparison,verdictVisible,summaryIndex,summaryEntry,sortedFinalHands,denseSettlement,seriesHistory,seriesRows,lifetimeRows,podiumRows,restRows,seriesTableMode,honorTip,showHonorTip,hideHonorTip,comparisonSteps,completedComparisonCount,inspectedComparison,comparisonDetail,activeSettlementPlayers,comparisonHover,comparisonFocus,comparisonPinned,toggleComparisonDetail,hoverComparison,keepComparisonDetail,leaveComparisonDetail,closeComparisonDetail,showFinalTable,showSettlementSummary,finalHandFor,opponentHoleCard,displayedSuccessCount,displayedFailureCount,seriesLength,compactScorePips,roomSettingsEditable,canEditSeriesLength,roomSettingsHint,matchPointCue,playMatchPointCue,showSkipComparison,canSkipComparison,hasSkippedComparison,requestComparisonSkip,opponents,maxPlayers,emptySeatCount,compactSeats,bots,canAddBot,addBot,removeBot,myCoin,canAct,canTakeCoin,canSendTomato:canOpenSeatActions,activeSeatAction,toggleSeatActions,closeSeatActions,seatEffects,sendSeatEffect,availableCoins,communitySlots,handCount,historyLabel,confirmed,isHost,isResult,phases,phaseIndex,notice,noticeError,heroCards,openPanel,prepareRoomSettings,saveRoomSettings,closePanel,previewSound,toggleFullscreen,copyRoom,createRoom,joinRoom,command,requestLeave,leaveRoom,takeCoin,returnCoin,stealCoin,replayReveal,isChosen,cardHighlight,sendTomato:tomato.sendTomato,tomatoFlights:tomato.tomatoFlights,...marks,resetRoom,canOpenSeatActions,openMark,saveMark,clearMark,privateGuessCards,privateGuessVisible,...chat,...Art};
+  return {extras,copyInvite,inRoom,portrait,revealing,skipForMe,paused,reconnecting,offlinePlayers,offlineSeconds,panel,panelTitle,ruleStep,rulePages,goRulePage,ruleKey,prefs,roomSettings,seriesLengthPreset,customSeriesLength,seriesLengthPresets:SERIES_PRESETS,applySeriesLengthPreset,applyCustomSeriesLength,volumePercent,setVolume,name,joinCode,joinRole,playerId,role,roomId,connected,pending,busy,pendingCoins,coinLocked,fullscreen,state,scale,presentation,revealIndex,selectionLit,revealEntry,compareIndex,comparison,compareEntries,comparisonSymbol,verdictVisible,summaryIndex,summaryEntry,sortedFinalHands,denseSettlement,seriesHistory,seriesRows,lifetimeRows,podiumRows,restRows,seriesTableMode,honorTip,showHonorTip,hideHonorTip,comparisonSteps,completedComparisonCount,inspectedComparison,comparisonDetail,activeSettlementPlayers,comparisonHover,comparisonFocus,comparisonPinned,toggleComparisonDetail,hoverComparison,keepComparisonDetail,leaveComparisonDetail,closeComparisonDetail,showFinalTable,showSettlementSummary,finalHandFor,opponentHoleCard,displayedSuccessCount,displayedFailureCount,seriesLength,compactScorePips,roomSettingsEditable,canEditSeriesLength,roomSettingsHint,matchPointCue,playMatchPointCue,showSkipComparison,canSkipComparison,hasSkippedComparison,requestComparisonSkip,opponents,maxPlayers,emptySeatCount,compactSeats,bots,canAddBot,addBot,removeBot,myCoin,canAct,canTakeCoin,canSendTomato:canOpenSeatActions,activeSeatAction,toggleSeatActions,closeSeatActions,seatEffects,sendSeatEffect,availableCoins,communitySlots,handCount,historyLabel,confirmed,isHost,isResult,phases,phaseIndex,notice,noticeError,heroCards,openPanel,prepareRoomSettings,saveRoomSettings,closePanel,previewSound,toggleFullscreen,copyRoom,createRoom,joinRoom,command,requestLeave,leaveRoom,takeCoin,returnCoin,stealCoin,replayReveal,isChosen,cardHighlight,sendTomato:tomato.sendTomato,tomatoFlights:tomato.tomatoFlights,...marks,resetRoom,canOpenSeatActions,openMark,saveMark,clearMark,privateGuessCards,privateGuessVisible,...chat,...Art};
   }});
   app.component('chat-bubble',{props:['message','sticker','showAuthor'],template:`<transition name="chat-bubble" mode="out-in"><div v-if="message" :key="message.id" class="chat-bubble" :class="{sticker:Boolean(sticker)}" :data-speaker="message.playerId" :data-message-id="message.id" :aria-label="message.playerId+'的聊天气泡'"><small v-if="showAuthor" class="chat-bubble-author">{{message.playerId}} · 观战</small><p v-if="message.kind==='text'" class="chat-bubble-text">{{message.text}}</p><img v-else-if="sticker" class="chat-bubble-sticker" :src="sticker.src" :alt="sticker.label"><p v-else class="chat-bubble-text">表情包暂不可用</p></div></transition>`});
   // One comparison view for the live reveal, the result strip and the enlarged review.

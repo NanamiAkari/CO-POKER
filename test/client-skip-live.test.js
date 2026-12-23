@@ -315,21 +315,20 @@ test('automatic reconnect cancels obsolete animation timers and restores the liv
   assert.equal(c.view.state.phase,'ROUND_2_COINS');assert.deepEqual(c.errors,[]);
 });
 
-test('best five starts on the viewer, survives other players readying up and closes on the next deal',async()=>{
+test('summary best-five tabs start on the viewer, survive other players readying up and reset on the next deal',async()=>{
   const c=await client({playerId:'D'}), v=c.view;
   const result={...settlement(),roundId:4,lastHandId:4,comparisonSkip:true};
   c.receive(result);await flush();
   assert.equal(v.summaryEntry.value.playerId,'D');
   assert.equal(v.summaryIndex.value,3);
-  v.openPanel('best');v.summaryIndex.value=2;
+  v.summaryIndex.value=2;
   c.receive({...result,rematchConfirmed:['B']});await flush();
-  assert.equal(v.panel.value,'best');
   assert.equal(v.summaryEntry.value.playerId,'C');
   assert.deepEqual(c.sent.map(m=>m.type),['JOIN_ROOM']);
   c.receive({...result,phase:'ROUND_1_COINS',roundId:5,result:null,finalHands:[],communityCards:[],comparisonSkip:false});
   await flush();await c.advance(1600);
+  assert.equal(v.summaryIndex.value,0);
   assert.equal(v.panel.value,null);
-  assert.equal(v.pairSummary.value,false);
   assert.deepEqual(c.errors,[]);
 });
 

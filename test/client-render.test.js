@@ -888,63 +888,37 @@ test('next-series settings do not change the just-finished win or its hand size'
   assert.match(output,/本场胜利/);assert.doesNotMatch(output,/本场失败/);
 });
 
-test('an eight-seat failure lists inverted pairs and groups ties in the actual strength order',async()=>{
+test('eight-seat settlement keeps the single clean summary panel and opens comparison details on demand',async()=>{
   let view;
   const output=await renderScreen(v=>{
     view=v;v.inRoom.value=true;v.playerId.value='甲';v.presentation.value='summary';
     Object.assign(v.state,playerResult(8));
   });
-  assert.match(output,/2 处排反/);
-  assert.match(output,/class="hand-comparison resolved incorrect"/);
-  assert.match(output,/aria-label="下一处 1\/2"/);
-  assert.deepEqual(view.actualOrder.value.map(i=>[i.relation,i.coin]),[
-    ['',7],['=',3],['=',2],['=',1],['＜',8],['＜',6],['=',5],['＜',4]
-  ]);
-  view.changeReview(1);assert.equal(view.reviewStep.value.higherCoin,4);
-  view.toggleComparisonDetail(view.reviewStep.value.index);
+  assert.doesNotMatch(output,/review-strip|actual-order|pair-summary|最佳五张/);
+  assert.match(output,/牌力应由弱到强/);
+  assert.match(output,/class="summary-tabs"/);
+  assert.match(output,/class="five-cards"/);
+  assert.match(output,/悬停或点击上方比较标记，查看详细结果/);
+  assert.match(output,/本局复盘/);
+  assert.equal((output.match(/class="comparison-marker complete/g)||[]).length,7);
+  view.toggleComparisonDetail(4);
   assert.match(view.comparisonDetail.value.reason,/顺子 ＞ 高牌/);
-  view.changeReview(1);assert.equal(view.reviewStep.value.higherCoin,8);
+  view.closeComparisonDetail();
   assert.equal(view.comparisonDetail.value,null);
 });
 
-test('the summary focuses on one pair and the order follows both the arrows and enlarged comparisons',async()=>{
-  let view;
-  const output=await renderScreen(v=>{
-    view=v;v.inRoom.value=true;v.presentation.value='summary';
-    Object.assign(v.state,playerResult(8));
-    v.changeReview(1);
-  });
-  assert.match(output,/class="[^"]*pair-summary/);
-  assert.match(output,/最佳五张/);
-  assert.doesNotMatch(output,/class="five-cards"|class="summary-tabs"|悬停或点击/);
-  assert.equal((output.match(/class="pair-cards"/g)||[]).length,2);
-  assert.equal((output.match(/class="compared"/g)||[]).length,2);
-  assert.equal(view.reviewedStep.value.higherCoin,4);
-  view.hoverComparison(1);
-  assert.equal(view.reviewedStep.value.higherCoin,7);
-  view.closeComparisonDetail();
-  assert.equal(view.reviewedStep.value.higherCoin,4);
-  view.showFinalTable();
-  assert.equal(view.reviewedStep.value,null);
-  view.showSettlementSummary();
-  assert.equal(view.reviewedStep.value.higherCoin,4);
-});
-
-test('players and spectators can inspect a single best hand without changing the selected comparison',async()=>{
+test('players and spectators can inspect every best hand right inside the summary panel',async()=>{
   for(const role of ['PLAYER','SPECTATOR']){
     const html=await renderScreen(v=>{
       v.inRoom.value=true;v.role.value=role;v.presentation.value='summary';
       Object.assign(v.state,playerResult(8));
-      v.changeReview(1);
-      v.openPanel('best');v.summaryIndex.value=2;
+      v.summaryIndex.value=2;
       assert.equal(v.summaryEntry.value.playerId,'丙');
-      assert.equal(v.reviewStep.value.higherCoin,4);
     });
-    const dialog=html.split('role="dialog"')[1];
-    assert.match(dialog,/aria-label="最佳五张"/);
-    assert.equal((dialog.match(/的最大牌组/g)||[]).length,8);
-    assert.match(dialog,/aria-pressed="true" aria-label="查看 丙 的最大牌组"/);
-    assert.equal((dialog.match(/class="playing-card/g)||[]).length,5);
+    assert.match(html,/class="summary-right"/);
+    assert.equal((html.match(/的最大牌组/g)||[]).length,8);
+    assert.match(html,/class="summary-name">丙<\/div>/);
+    assert.match(html,/class="five-cards"/);
   }
 });
 
@@ -964,7 +938,7 @@ test('a failed deal can contain correct, tied and inverted replay pairs without 
   }
 });
 
-test('the reveal and the enlarged review both light just the two deciding kickers in the verdict color',async()=>{
+test('live comparisons and detail popups use the classic hand-category highlights and serif symbols',async()=>{
   const snapshot=(a,b)=>{
     const hands=[a,b].map((kicker,i)=>{
       const cards=[13,13,8,8,kicker].map((rank,j)=>({rank,suit:'shcds'[j]}));
@@ -974,34 +948,35 @@ test('the reveal and the enlarged review both light just the two deciding kicker
     return {phase:'SETTLEMENT',finalHands:hands,players:hands.map(h=>({id:h.playerId,currentCoin:h.coin})),
       result:{success:comparison<=0,comparisons:[{higherCoin:2,lowerCoin:1,higherPlayerId:'A',lowerPlayerId:'B',comparison,passed:comparison<=0}]}};
   };
-  for(const [a,b,verdict,ranks] of [[10,11,'correct',['10','J']],[11,10,'incorrect',['J','10']],[11,11,'correct tied',[]]]){
-    for(const stage of ['compare','summary','detail']){
-      const output=await renderScreen(v=>{
-        v.inRoom.value=true;v.playerId.value='A';
-        v.presentation.value=stage==='compare'?'compare':'summary';
-        Object.assign(v.state,snapshot(a,b));
-        v.verdictVisible.value=true;
-        if(stage==='detail')v.toggleComparisonDetail(0);
-      });
-      const count=stage==='detail'?2:1;
-      assert.equal(output.split('class="hand-comparison resolved '+verdict+'"').length-1,count);
-      assert.deepEqual([...output.matchAll(/data-rank="([^"]+)"/g)].map(m=>m[1]),Array(count).fill(ranks).flat());
-      assert.equal((output.match(/\bdecisive\b/g)||[]).length,(a===b?10:2)*count);
-      assert.doesNotMatch(output,/class="failure-copy"|class="compare-reason"/);
-    }
+  for(const [a,b,symbol] of [[10,11,'＜'],[11,10,'＞'],[11,11,'=']]){
+    const live=await renderScreen(v=>{
+      v.inRoom.value=true;v.playerId.value='A';v.presentation.value='compare';
+      Object.assign(v.state,snapshot(a,b));v.verdictVisible.value=true;
+    });
+    assert.match(live,new RegExp('class="compare-symbol">'+symbol+'<'));
+    assert.match(live,/highlight-two-pair-high/);
+    assert.match(live,/class="compare-verdict/);
+    const detail=await renderScreen(v=>{
+      v.inRoom.value=true;v.playerId.value='A';v.presentation.value='summary';
+      Object.assign(v.state,snapshot(a,b));v.toggleComparisonDetail(0);
+    });
+    assert.match(detail,new RegExp('class="detail-symbol" aria-hidden="true">'+symbol+'<'));
+    assert.match(detail,/class="detail-reason"/);
+    assert.match(detail,/highlight-two-pair-high/);
   }
   const unrevealed=await renderScreen(v=>{
     v.inRoom.value=true;v.playerId.value='A';v.presentation.value='compare';Object.assign(v.state,snapshot(10,11));
   });
-  assert.doesNotMatch(unrevealed,/data-rank=|\bdecisive\b|hand-comparison resolved/);
+  assert.match(unrevealed,/class="compare-symbol">⋯</);
+  assert.doesNotMatch(unrevealed,/class="compare-verdict/);
 });
 
-test('the rulebook describes spectators, comparison colors, and the separate skip controls',async()=>{
+test('the rulebook describes spectators, settlement markers, and the separate skip controls',async()=>{
   const room=await renderScreen(v=>{v.panel.value='rules';v.goRulePage(7);});
   assert.match(room,/观战者能看全桌手牌.*也能发消息/);
   assert.match(room,/5 分钟/);
   const reveal=await renderScreen(v=>{v.panel.value='rules';v.goRulePage(6);});
-  assert.match(reveal,/绿色 ✓.*红色 ×/);
+  assert.match(reveal,/悬停或点击顶部比较标记/);
   assert.match(reveal,/只跳过自己的动画/);
 });
 

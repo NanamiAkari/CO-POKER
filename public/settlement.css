@@ -6,8 +6,8 @@
    result. */
 .settlement-scene.table-review .opponents{visibility:visible;pointer-events:auto}
 .settlement-scene.table-review .board,.settlement-scene.table-review .deck,.settlement-scene.table-review .phase-track{opacity:1;pointer-events:auto}
-.settlement-tools { position: absolute; left: 136px; top: 440px; z-index: 23; display: flex; gap: 9px; }
-.settlement-toggle{width:103px;height:34px;display:grid;place-items:center;padding:0 12px;border:1px solid #bda56670;border-radius:999px;background:#17372d;color:#ead7a6;font-size:12px;letter-spacing:1px;box-shadow:0 3px 12px #0003;transition:background .2s,border-color .2s,box-shadow .2s}
+.settlement-tools{position:absolute;left:136px;top:440px;width:215px;z-index:23;display:flex;gap:9px}
+.settlement-toggle{flex:1 1 0;min-width:0;height:34px;display:grid;place-items:center;padding:0 10px;border:1px solid #bda56670;border-radius:999px;background:#17372d;color:#ead7a6;font-size:12px;letter-spacing:1px;box-shadow:0 3px 12px #0003;transition:background .2s,border-color .2s,box-shadow .2s}
 .settlement-toggle:hover{background:#2c543e;border-color:#d7b566;box-shadow:0 3px 15px #0005}
 .settlement-toggle:focus-visible{outline:2px solid #f2d58f;outline-offset:4px}
 .settlement-order{position:absolute;left:105px;right:105px;top:91px;height:110px;z-index:13;padding:12px 24px;background:linear-gradient(120deg,#19392fe8,#102b25e8);border:1px solid #b99b604f;border-radius:14px;box-shadow:0 8px 24px #0003}
@@ -35,8 +35,24 @@
 .settlement-scene .summary-left{align-self:stretch;display:flex;flex-direction:column;justify-content:flex-start;padding:16px 24px 60px 0}
 .settlement-scene .result-seal{width:45px;height:45px;font-size:25px;margin-bottom:8px}
 .settlement-scene .summary-left h3{font-size:21px;margin-bottom:8px}
+.settlement-scene .summary-right .five-cards .playing-card{width:61px;height:86px}
+.settlement-scene .summary-tabs{margin-bottom:8px}
+.settlement-scene .summary-name{margin-bottom:8px}
+.record-help{font-size:10px;color:#97ad9c;margin:11px 0 0}
+.compare-symbol{position:absolute;left:calc(50% - 20px);top:112px}
 .comparison-detail{position:absolute;z-index:24;left:110px;right:110px;top:218px;height:307px;padding:24px 32px;border:1px solid #d0b374;border-radius:18px;background:linear-gradient(120deg,#1c4035,#102b24);box-shadow:0 18px 65px #0009;pointer-events:auto}
+.detail-heading{display:flex;justify-content:space-between;align-items:center;padding-right:40px;font-size:12px;letter-spacing:2px;color:#cbb681}
+.detail-heading strong{font-weight:500;padding:4px 11px;border-radius:30px;background:#76b18f24;color:#a8d9bb;font-size:12px;letter-spacing:1px}
+.detail-heading strong.failed{color:#f0ae98;background:#c6755726}
 .detail-close{position:absolute;top:12px;right:15px;width:29px;height:29px;border:1px solid #bca97155;border-radius:50%;background:#071e1b;color:#cbb681;font-size:21px;display:grid;place-items:center;line-height:1;padding:0}
+.detail-hands{position:relative;display:grid;grid-template-columns:1fr 1fr;gap:66px;margin-top:10px}
+.detail-player{display:flex;align-items:center;justify-content:center;gap:9px;font-size:12px;margin-bottom:9px;height:32px}
+.detail-player img{width:30px;height:30px;flex:none}
+.detail-player span{max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#efe4cb}
+.detail-player strong{color:#d3bb83;font-size:11px;font-weight:400;border-left:1px solid #bda46450;padding-left:9px}
+.detail-hands .playing-card{width:61px;height:86px}
+.detail-symbol{position:absolute;left:50%;top:71px;transform:translateX(-50%);font:32px Georgia,serif;color:#e4ca8b}
+.detail-reason{border-top:1px solid #a9986738;padding-top:11px;margin:14px 0 0;color:#c6d0bd;font-size:12px;line-height:1.7;text-align:center}
 @keyframes verdict-stamp{0%{opacity:0;transform:scale(1.5) rotate(-12deg)}75%{opacity:1;transform:scale(.92) rotate(3deg)}100%{opacity:1;transform:scale(1) rotate(0)}}
 @media(prefers-reduced-motion:reduce){.complete .marker-verdict{animation:none}.order-players li,.comparison-marker{transition:none}}
 
@@ -356,174 +372,66 @@
 .honor-name-tip.below::after { top: auto; bottom: 100%; border-top-color: transparent; border-bottom-color: #d0b374; }
 
 
-/* The exact same card order and key groups appear on all three surfaces. */
+/* Comparison layout shared by the practice and replay modals, styled in the
+   tabletop's antique-gold and serif palette. */
 .hand-comparison {
-  --ink: #e3c68e;
+  --ink: #e4ca8b;
+  --verdict-color: #e4ca8b;
+  --glow-color: #f4cb61;
   width: 100%;
   display: grid;
-  grid-template-columns: minmax(0,1fr) 76px minmax(0,1fr);
+  grid-template-columns: minmax(0,1fr) 68px minmax(0,1fr);
   align-items: center;
   justify-items: center;
 }
-.hand-comparison.correct { --ink: #54eea6; --glow-color: var(--correct-glow); }
-.hand-comparison.incorrect { --ink: #ff6969; --glow-color: var(--incorrect-glow); }
-.pair-side { display: grid; justify-items: center; align-items: center; gap: 20px; }
+.hand-comparison.correct { --verdict-color: #a8d9bb; --glow-color: #8acba7; }
+.hand-comparison.incorrect { --verdict-color: #f0ae98; --glow-color: #e8a48f; }
+.pair-side { display: grid; justify-items: center; align-items: center; gap: 14px; }
 .pair-side:nth-child(2) { grid-column: 3; }
-.pair-head { display: flex; align-items: center; gap: 10px; color: #f5ead7; font-size: 15px; }
-.pair-head img { width: 37px; height: 37px; }
-.pair-name { max-width: 170px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.pair-type { font-size: 13px; color: #e1c58f; }
-.pair-cards { display: flex; gap: 10px; }
+.pair-head { display: flex; align-items: center; gap: 9px; color: #efe4cb; font-size: 12px; }
+.pair-head img { width: 30px; height: 30px; flex: none; }
+.pair-name { max-width: 150px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pair-type { font-size: 11px; color: #d3bb83; border-left: 1px solid #bda46450; padding-left: 9px; }
+.pair-cards { display: flex; gap: 7px; }
 .pair-cards .playing-card {
-  width: 68px;
-  height: 95px;
+  width: 61px;
+  height: 86px;
   transition: transform .18s, opacity .18s;
 }
-.resolved .pair-cards .playing-card:not(.decisive) { opacity: .72; filter: saturate(.6); }
-.pair-cards .playing-card.decisive { transform: translateY(-5px); }
+.resolved .pair-cards .playing-card:not(.decisive) { opacity: .72; }
+.pair-cards .playing-card.decisive { transform: translateY(-4px); }
 .tied .pair-cards .playing-card.decisive { transform: none; }
 .pair-relation {
   grid-area: 1 / 2;
   display: grid;
-  gap: 10px;
-  margin-top: 50px;
+  gap: 8px;
+  margin-top: 38px;
   justify-items: center;
   color: var(--ink);
   line-height: 1;
 }
 .pair-relation img { display: none; }
-.pair-relation b { font-size: 37px; font-weight: 600; }
+.pair-relation b { font-family: Georgia, serif; font-size: 32px; font-weight: 400; color: #e4ca8b; }
 .pair-relation i {
-  width: 30px;
-  height: 30px;
+  width: 24px;
+  height: 24px;
   display: grid;
   place-items: center;
-  border: 1.5px solid currentColor;
+  border: 1px solid var(--verdict-color);
   border-radius: 50%;
-  font-size: 21px;
+  color: var(--verdict-color);
+  font-size: 14px;
   font-style: normal;
 }
-.comparison-detail { display: grid; align-items: center; }
-.detail-help { position: absolute; left: 15px; top: 12px; }
-.detail-help summary {
-  width: 29px;
-  height: 29px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: #071e1b;
-  color: #e4ca8b;
-  border: 1px solid #bda56670;
-  cursor: pointer;
-  list-style: none;
-}
-.detail-help summary::-webkit-details-marker { display: none; }
-.detail-help p {
-  position: absolute; top: 236px; left: 0;
-  width: 946px; margin: 0; text-align: center; color: #dadac4; font-size: 13px;
-}
-.actual-order { display: flex; align-items: center; gap: 4px; margin-block: -6px; }
-.actual-order img { width: 26px; height: 26px; }
-.actual-order small { font-size: 11px; margin-right: 5px; }
-.actual-order i { font-size: 12px; padding: 0; }
-
-/* Both layouts use the same comparison. Leave room for standings at the end of a series. */
-.with-review .settlement-order { top: 85px; height: 103px; }
-.review-strip {
-  position: absolute;
-  left: 110px;
-  right: 110px;
-  top: 196px;
-  height: 84px;
-  z-index: 11;
-  display: grid;
-  grid-template-columns: 78px minmax(0,1fr) 78px;
-  align-items: center;
-  border-radius: 14px;
-  border: 1px solid #71c99570;
-  background: linear-gradient(115deg,#184335,#112d25);
-}
-.review-strip.failed { border-color: #e38d7a89; background: linear-gradient(115deg,#402d29,#272b24); }
-.review-strip button { background: none; border: 0; color: #f3dca4; padding: 0; border-radius: 10px; }
-.review-strip button:hover { background: #f9dda710; }
-.review-strip button:focus-visible { outline: 2px solid var(--gold); }
-.review-strip .review-pair { grid-area: 1 / 2; height: 100%; cursor: zoom-in; }
-.review-prev,.review-next { font-size: 30px; height: 60px; display: flex; align-items: center; justify-content: center; gap: 9px; }
-.review-next small { font-size: 12px; font-variant-numeric: tabular-nums; }
-.review-zoom { position: absolute; right: 20px; width: 22px; color: #ddbd84; pointer-events: none; }
-.review-strip:has(.review-zoom) .review-pair { grid-column: 1 / -1; padding-inline: 78px; }
-.review-strip .hand-comparison { grid-template-columns: minmax(0,1fr) 65px minmax(0,1fr); }
-.series-review .pair-side { display: flex; justify-content: center; gap: 15px; }
-.series-review .pair-side:nth-child(2) { flex-direction: row-reverse; }
-.series-review .pair-head { flex-direction: column; gap: 1px; min-width: 70px; }
-.series-review .pair-head img { width: 32px; height: 32px; }
-.series-review .pair-type { font-size: 12px; }
-.series-review .pair-name { display: none; }
-.series-review .pair-cards { gap: 8px; }
-.series-review .pair-cards .playing-card { width: 43px; height: 60px; }
-.series-review .pair-cards .decisive { transform: translateY(-3px); }
-.series-review .tied .pair-cards .decisive { transform: none; }
-.series-review .pair-relation { margin-top: 0; gap: 4px; }
-.series-review .pair-relation b { font-size: 24px; }
-.series-review .pair-relation i { width: 23px; height: 23px; font-size: 16px; }
-.with-review .summary-center { top: 288px; height: 270px; padding-block: 8px; }
-.with-review .summary-left { padding-top: 10px; }
-.with-review .settlement-tools { top: 483px; }
-.with-review .comparison-detail { top: 196px; height: 362px; }
-.with-review .detail-help p { top: 278px; }
-.summary-left.failed .result-seal { border-color: #e6958b; color: #ff827f; }
-.comparison-marker.explained .marker-verdict { box-shadow: 0 0 0 2px currentColor, 0 0 14px #6ff8aa66; }
-.comparison-marker.explained.failed .marker-verdict { box-shadow: 0 0 0 2px currentColor, 0 0 14px #ff655c88; }
-.order-players li.compared { background: #e4c28112; }
-.order-players:has(.compared) li:not(.compared) > :is(img,.order-player-name) { opacity: .68; }
-
-/* During a series the comparison is the central panel. The controls stay
-   in the same spot when switching between the result and the table. */
-.pair-summary .review-strip {
-  top: 200px; height: 236px;
-  grid-template-columns: 64px minmax(0,1fr) 64px;
-  background: linear-gradient(120deg,#1b3b31,#102a24);
-}
-.pair-summary .review-strip.failed {
-  background: radial-gradient(ellipse at 50% 105%,#67322b4d,transparent 75%),linear-gradient(115deg,#322b26,#222c26);
-}
-.pair-summary .review-strip .pair-cards .playing-card { width: 64px; height: 90px; }
-.pair-summary .review-strip .pair-side { gap: 22px; }
-.pair-summary .review-strip .pair-name { font-size: 17px; }
-.pair-summary .review-strip .pair-type { font-size: 15px; }
-.pair-summary .review-strip .review-prev,.pair-summary .review-strip .review-next { position: relative; font-size: 38px; }
-.pair-summary .review-next small { position: absolute; bottom: -12px; color: #e5d5b6; font-size: 13px; }
-.pair-summary .summary-center { top: 448px; height: 110px; grid-template-columns: 1fr; }
-.pair-summary .summary-left {
-  display: grid; grid-template-columns: 52px 1fr auto; grid-template-rows: 1fr 1fr;
-  column-gap: 14px; text-align: left; border: 0; padding: 0;
-}
-.pair-summary .result-seal { grid-row: 1 / 3; margin: auto; }
-.pair-summary .summary-left h3 { align-self: end; margin: 0; }
-.pair-summary .summary-left p { grid-area: 2 / 2; font-size: 13px; margin: 4px 0 0; }
-.pair-summary .summary-actions { grid-area: 1 / 3 / 3; align-self: center; }
-.pair-summary .summary-actions .gold-button { min-width: 184px; font-size: 15px; min-height: 50px; }
-.pair-summary .settlement-tools, .portrait .settlement-tools {
-  left: 0; right: 0; width: max-content; margin-inline: auto;
-}
-.pair-summary .settlement-tools { top: 481px; gap: 12px; }
-.pair-summary .settlement-toggle { width: 116px; height: 44px; font-size: 14px; }
-
-.best-modal .summary-tabs { flex-wrap: wrap; gap: 8px; margin-bottom: 22px; }
-.best-modal .summary-tabs button { width: 44px; height: 44px; opacity: .62; }
-.best-modal .summary-tabs button:is(:hover,.active) { opacity: 1; }
-.best-modal .best-owner { display: flex; justify-content: center; gap: 14px; align-items: center; margin-bottom: 24px; }
-.best-owner span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.best-owner b { flex: none; font-weight: 500; color: var(--gold); }
-.best-modal .five-cards { gap: clamp(4px,1.6vw,10px); margin-bottom: 10px; }
-.best-modal .playing-card { width: min(16%,74px); height: auto; aspect-ratio: 5/7; }
 
 .skip-personal {
   position: absolute; left: 110px; top: 545px; min-height: 36px; z-index: 23;
-  border: 1px solid #cfb27780; background: #14352a; color: #f4dcac;
-  font-size: 13px; padding: 8px 20px; border-radius: 18px;
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  border: 1px solid #d4b47280; background: #10251df5; color: #e8ce91;
+  font-size: 12px; padding: 8px 16px; border-radius: 999px;
+  box-shadow: 0 4px 16px #0004; transition: background .2s, border-color .2s;
 }
-.skip-personal:hover { background: #37553a; }
-.skip-personal small { color: #b2c6b7; margin-left: 8px; }
+.skip-personal:hover { background: #3a553c; border-color: #d4b472; }
+.skip-personal small { color: #b9c9b3; font-size: 11px; }
 .settlement-scene .stage-enter-active, .settlement-scene .stage-leave-active { transition-duration: .12s; }
 .settlement-scene .selection-cards .playing-card { transition-duration: .28s; }

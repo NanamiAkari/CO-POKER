@@ -6,21 +6,21 @@
   <meta name="theme-color" content="#132b26">
   <title>CO-POKER · 德扑</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%231b382f'/%3E%3Ctext x='32' y='48' text-anchor='middle' fill='%23d8b878' font-size='48'%3E♣%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/game.css?v=20261216-cards">
+  <link rel="stylesheet" href="/game.css?v=20261223-clean-style">
   <link rel="stylesheet" href="/seat-layout.css?v=20261031-eight-seats">
   <link rel="stylesheet" href="/selection-guard.css?v=20261031-selection-guard">
   <link rel="stylesheet" href="/rules.css?v=20261006-rules">
-  <link rel="stylesheet" href="/settlement.css?v=20261218-review">
+  <link rel="stylesheet" href="/settlement.css?v=20261223-clean-style">
   <link rel="stylesheet" href="/hint-highlights.css?v=0.3.3">
-  <link rel="stylesheet" href="/hand-highlights.css?v=20261216-glow">
+  <link rel="stylesheet" href="/hand-highlights.css?v=20261223-clean-style">
   <link rel="stylesheet" href="/skip-comparison.css?v=20261005-controls">
   <link rel="stylesheet" href="/room-chat.css?v=20261102-big-stickers">
   <link rel="stylesheet" href="/chat-bubbles.css?v=20261216-cards">
   <link rel="stylesheet" href="/tomato-interactions.css?v=20261218-compact-actions">
   <link rel="stylesheet" href="/seat-actions.css?v=20261218-seat-audio2">
   <link rel="stylesheet" href="/player-marks.css?v=20261112-visual-marks">
-  <link rel="stylesheet" href="/portrait.css?v=20261218-review">
-  <link rel="stylesheet" href="/round-panels.css?v=20261218-review">
+  <link rel="stylesheet" href="/portrait.css?v=20261223-clean-style">
+  <link rel="stylesheet" href="/round-panels.css?v=20261223-clean-style">
 </head>
 <body>
 <div id="boot-status" class="boot"><i>♣</i><span>加载中…</span></div>
@@ -57,7 +57,7 @@
     </main>
 
     <main v-else class="game-viewport">
-      <div class="game-canvas" :class="{portrait,'pair-summary':pairSummary,'settlement-scene':isResult,'table-review':isResult&&presentation==='table','with-review':isResult&&['summary','table'].includes(presentation)&&reviewDetail?.sides}" :style="{'--game-scale':scale}" data-testid="game-canvas">
+      <div class="game-canvas" :class="{portrait,'settlement-scene':isResult,'table-review':isResult&&presentation==='table'}" :style="{'--game-scale':scale}" data-testid="game-canvas">
         <header class="table-topbar">
           <div class="brand"><span class="brand-mark">♣</span><span>CO-POKER</span></div>
           <div class="room-actions">
@@ -101,25 +101,16 @@
           <article v-for="n in emptySeatCount" :key="'empty'+n" class="seat empty-seat" aria-hidden="true">＋<small>空位</small></article>
         </div>
         <section v-if="isResult&&presentation!=='table'" class="settlement-order" :class="{dense:denseSettlement}" :style="{'--order-columns':sortedFinalHands.map(()=>'minmax(0,1fr)').join(' var(--order-gap,36px) ')}" aria-label="最终选币顺序，从大号硬币到一号硬币">
-          <div class="order-heading">
-            <span>最终选币顺序</span>
-            <span v-if="presentation==='summary'&&!state.result.success" class="actual-order" aria-label="实际牌力，从弱到强">
-              <small>实际牌力</small>
-              <template v-for="item in actualOrder" :key="item.coin">
-                <i v-if="item.relation">{{item.relation}}</i><img :src="coinImage(item.coin)" :alt="item.coin+' 号'">
-              </template>
-            </span>
-            <span v-else>牌力应由弱到强 <i aria-hidden="true">→</i></span>
-          </div>
+          <div class="order-heading"><span>最终选币顺序</span><span>牌力应由弱到强 <i aria-hidden="true">→</i></span></div>
           <div class="order-line">
             <ol class="order-players">
-              <li v-for="(entry,i) in sortedFinalHands" :key="entry.playerId" :data-player="entry.playerId" :style="{gridColumn:2*i+1}" :class="{current:activeSettlementPlayers.includes(entry.playerId),compared:reviewedStep?.higherCoin===entry.coin||reviewedStep?.lowerCoin===entry.coin}">
+              <li v-for="(entry,i) in sortedFinalHands" :key="entry.playerId" :data-player="entry.playerId" :style="{gridColumn:2*i+1}" :class="{current:activeSettlementPlayers.includes(entry.playerId)}">
                 <img :src="coinImage(entry.coin)" :alt="`硬币 ${entry.coin}`"><span class="order-player-name" :title="entry.playerId">{{entry.playerId}}<small v-if="entry.playerId===playerId">我</small></span>
                 <chat-bubble :message="chatBubbleFor(entry.playerId)" :sticker="chatSticker(chatBubbleFor(entry.playerId)?.stickerId)"></chat-bubble>
               </li>
             </ol>
             <nav class="comparison-trail" aria-label="相邻比较记录">
-              <button v-for="step in comparisonSteps" :key="step.index" class="comparison-marker" :style="{gridColumn:2*step.index+2}" :class="{active:step.active,complete:step.completed,failed:step.completed&&!step.passed,inspected:inspectedComparison?.index===step.index,explained:reviewedStep?.index===step.index}" :disabled="!step.completed" :aria-label="`硬币${step.higherCoin}与${step.lowerCoin}：${step.completed?(step.passed?'通过，查看详情':'失败，查看详情'):'等待比较'}`" :aria-expanded="inspectedComparison?.index===step.index" :aria-describedby="inspectedComparison?.index===step.index?'comparison-detail':undefined" @mouseenter="hoverComparison(step.index)" @mouseleave="leaveComparisonDetail" @focus="comparisonFocus=step.index" @blur="comparisonFocus=null" @click="toggleComparisonDetail(step.index)">
+              <button v-for="step in comparisonSteps" :key="step.index" class="comparison-marker" :style="{gridColumn:2*step.index+2}" :class="{active:step.active,complete:step.completed,failed:step.completed&&!step.passed,inspected:inspectedComparison?.index===step.index}" :disabled="!step.completed" :aria-label="`硬币${step.higherCoin}与${step.lowerCoin}：${step.completed?(step.passed?'通过，查看详情':'失败，查看详情'):'等待比较'}`" :aria-expanded="inspectedComparison?.index===step.index" :aria-describedby="inspectedComparison?.index===step.index?'comparison-detail':undefined" @mouseenter="hoverComparison(step.index)" @mouseleave="leaveComparisonDetail" @focus="comparisonFocus=step.index" @blur="comparisonFocus=null" @click="toggleComparisonDetail(step.index)">
                 <span class="marker-verdict" :key="step.completed?'done':'pending'" aria-hidden="true">{{step.completed?(step.passed?'✓':'×'):step.active?'⋯':'○'}}</span>
               </button>
             </nav>
@@ -156,19 +147,6 @@
         </div>
         <div v-else class="score-pips" :class="{compact:compactScorePips}" :aria-label="`累计成功${displayedSuccessCount}/${seriesLength}次，失败${displayedFailureCount}/${seriesLength}次`"><div class="score-row win"><span v-for="n in seriesLength" :class="{lit:n<=displayedSuccessCount}">✦</span></div><div class="score-row loss"><span v-for="n in seriesLength" :class="{lit:n<=displayedFailureCount}">×</span></div></div>
 
-        <aside v-if="presentation==='summary'&&reviewDetail?.sides" class="review-strip"
-               :class="{failed:!reviewStep.passed,'series-review':!pairSummary}" :aria-label="state.result.success?'顺序正确':reviewSteps.length+' 处排反'">
-          <button v-if="reviewSteps.length>1" type="button" class="review-prev" @click="changeReview(-1)" aria-label="上一组">‹</button>
-          <button class="review-pair" type="button" @click="toggleComparisonDetail(reviewStep.index)"
-                  :aria-expanded="inspectedComparison?.index===reviewStep.index" aria-label="对照手牌" title="放大对照手牌">
-            <hand-comparison :detail="reviewDetail"></hand-comparison>
-          </button>
-          <button v-if="reviewSteps.length>1" type="button" class="review-next" @click="changeReview(1)"
-                  :aria-label="(state.result.success?'下一组 ':'下一处 ')+(reviewIndex+1)+'/'+reviewSteps.length">
-            <small>{{reviewIndex+1}}/{{reviewSteps.length}}</small> ›
-          </button>
-          <svg v-else class="review-zoom" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6M6 10h8M10 6v8"/></svg>
-        </aside>
         <transition name="stage" mode="out-in">
           <section v-if="presentation==='select'&&revealEntry" class="stage-center" key="selection" aria-label="最大牌组选择">
             <h3><img :src="coinImage(revealEntry.coin)" style="width:30px;vertical-align:middle;margin-right:10px" alt="">{{revealEntry.playerId}}</h3>
@@ -176,11 +154,11 @@
             <span class="hand-label">{{selectionLit?revealEntry.hand.categoryName:'· · ·'}}</span><div class="stage-pips"><span v-for="(e,i) in sortedFinalHands" :key="e.playerId" :class="{on:i<=revealIndex}"></span></div>
           </section>
           <section v-else-if="presentation==='compare'&&comparison" class="stage-center" :key="'compare'+compareIndex" aria-label="相邻牌组比较">
-            <hand-comparison :detail="currentDetail" :revealed="verdictVisible"></hand-comparison>
-            <div class="stage-pips"><span v-for="(c,i) in state.result.comparisons" :key="i" :class="{on:i<=compareIndex}"></span></div>
+            <div class="comparison-row"><article v-for="(entry,i) in compareEntries" :key="entry.playerId" class="comparison-side"><div v-if="i===1" class="compare-symbol">{{verdictVisible?comparisonSymbol:'⋯'}}</div><div class="comparison-name"><img :src="coinImage(entry.coin)" :alt="`硬币${entry.coin}`"><span>{{entry.playerId}}</span></div><div class="five-cards"><playing-card v-for="card in entry.hand.cards" :key="cardText(card)" :card="card" :highlight="cardHighlight(entry.hand,card)"></playing-card></div><div class="hand-label">{{entry.hand.categoryName}}</div></article></div>
+            <span v-if="verdictVisible" class="compare-verdict" :class="{failed:!comparison.passed}" :aria-label="comparison.passed?'比较通过':'比较失败'">{{comparison.passed?'✓':'×'}}</span><div class="stage-pips"><span v-for="(c,i) in state.result.comparisons" :key="i" :class="{on:i<=compareIndex}"></span></div>
           </section>
           <section v-else-if="presentation==='summary'&&state.result" class="stage-center summary-center" key="summary" aria-label="本局结算">
-            <div class="summary-left" :class="{failed:!state.result.success}"><div class="result-seal">{{state.result.success?'✦':'×'}}</div><h3>{{state.phase==='GAME_OVER'?(state.successCount>=seriesLength?'本场胜利':'本场失败'):(state.result.success?'本局成功':'本局失败')}}</h3><p>成功 {{state.successCount}} / {{seriesLength}} · 失败 {{state.failureCount}} / {{seriesLength}}</p><div class="summary-actions"><button v-if="role==='PLAYER'" class="gold-button" :disabled="confirmed||pending||!connected||paused" @click="command('REMATCH')">{{confirmed?'等待其他玩家…':state.phase==='GAME_OVER'?'再来一场':'下一局'}} <small>{{state.rematchConfirmed.length}}/{{state.players.length}}</small></button></div></div>
+            <div class="summary-left"><div class="result-seal">{{state.result.success?'✦':'×'}}</div><h3>{{state.phase==='GAME_OVER'?(state.successCount>=seriesLength?'本场胜利':'本场失败'):(state.result.success?'本局成功':'本局失败')}}</h3><p>成功 {{state.successCount}} / {{seriesLength}} · 失败 {{state.failureCount}} / {{seriesLength}}</p><div class="summary-actions"><button v-if="role==='PLAYER'" class="gold-button" :disabled="confirmed||pending||!connected||paused" @click="command('REMATCH')">{{confirmed?'等待其他玩家…':state.phase==='GAME_OVER'?'再来一场':'下一局'}} <small>{{state.rematchConfirmed.length}}/{{state.players.length}}</small></button></div></div>
             <div v-if="state.phase==='GAME_OVER'&&seriesHistory.length" class="summary-right series-board" aria-label="本场历史结算">
               <div class="series-board-head">
                 <span v-if="seriesTableMode==='series'" class="series-board-title">本场战绩</span>
@@ -221,23 +199,21 @@
                 </div>
               </div>
             </div>
+            <div v-else class="summary-right"><div class="summary-tabs"><button v-for="(entry,i) in sortedFinalHands" :key="entry.playerId" :class="{active:summaryIndex===i}" :aria-label="`查看 ${entry.playerId} 的最大牌组`" @click="summaryIndex=i"><img :src="coinImage(entry.coin)" alt=""></button></div><div v-if="summaryEntry"><div class="summary-name">{{summaryEntry.playerId}}</div><div class="five-cards"><playing-card v-for="card in summaryEntry.hand.cards" :key="cardText(card)" :card="card" :highlight="cardHighlight(summaryEntry.hand,card)"></playing-card></div><div class="hand-label">{{summaryEntry.hand.categoryName}}</div></div><p class="record-help">悬停或点击上方比较标记，查看详细结果</p></div>
           </section>
         </transition>
-        <button v-if="revealing" class="skip-personal" type="button" @click="skipForMe">直接看结算 <small>仅自己</small></button>
-        <button v-if="showSkipComparison" class="skip-comparison" :disabled="!canSkipComparison" @click="requestComparisonSkip"><span>{{hasSkippedComparison?'已选择跳过':'全桌投票跳过全部比较'}}</span><small aria-live="polite" aria-atomic="true">{{state.comparisonSkipVotes.length}}/{{state.players.length}}</small></button>
+        <button v-if="revealing" class="skip-personal" type="button" @click="skipForMe">直接跳过 <small>仅自己</small></button>
+        <button v-if="showSkipComparison" class="skip-comparison" :disabled="!canSkipComparison" @click="requestComparisonSkip"><span>{{hasSkippedComparison?'已选择跳过':'跳过全部比较'}}</span><small aria-live="polite" aria-atomic="true">{{state.comparisonSkipVotes.length}}/{{state.players.length}}</small></button>
         <nav v-if="isResult&&['summary','table'].includes(presentation)" class="settlement-tools" aria-label="结算操作">
           <button class="settlement-toggle" @click="presentation==='table'?showSettlementSummary():showFinalTable()" :aria-label="presentation==='table'?'查看结算':'查看牌桌'">{{presentation==='table'?'查看结算':'查看牌桌'}}</button>
-          <button v-if="pairSummary" class="settlement-toggle best-toggle" @click="openPanel('best')">最佳五张</button>
           <button class="settlement-toggle replay-toggle" @click="extras.replay">本局复盘</button>
         </nav>
         <transition name="fade">
-          <aside v-if="inspectedComparison&&comparisonDetail" id="comparison-detail" class="comparison-detail" role="region" aria-label="比较详情" @mouseenter="keepComparisonDetail" @mouseleave="leaveComparisonDetail" @keydown.esc.stop.prevent="closeComparisonDetail">
+          <aside v-if="inspectedComparison&&comparisonDetail" id="comparison-detail" class="comparison-detail" role="tooltip" aria-label="比较详情" @mouseenter="keepComparisonDetail" @mouseleave="leaveComparisonDetail" @keydown.esc.stop.prevent="closeComparisonDetail">
             <button class="detail-close" aria-label="关闭比较详情" @click="closeComparisonDetail">×</button>
-            <hand-comparison :detail="comparisonDetail"></hand-comparison>
-            <details class="detail-help" :key="inspectedComparison.index">
-              <summary aria-label="查看比较规则">?</summary>
-              <p>{{comparisonDetail.reason}}</p>
-            </details>
+            <div class="detail-heading"><span>硬币 {{inspectedComparison.higherCoin}} → {{inspectedComparison.lowerCoin}}</span><strong :class="{failed:!inspectedComparison.passed}">{{comparisonDetail.verdict}}</strong></div>
+            <div class="detail-hands"><article v-for="(entry,i) in [comparisonDetail.left,comparisonDetail.right]" :key="i" class="detail-hand"><div class="detail-player"><img :src="coinImage(entry.coin)" :alt="`硬币 ${entry.coin}`"><span>{{entry.playerId}}</span><strong>{{entry.hand.categoryName}}</strong></div><div class="five-cards"><playing-card v-for="card in entry.hand.cards" :key="cardText(card)" :card="card" :highlight="cardHighlight(entry.hand,card)"></playing-card></div></article><span class="detail-symbol" aria-hidden="true">{{comparisonDetail.symbol}}</span></div>
+            <p class="detail-reason">{{comparisonDetail.reason}}</p>
           </aside>
         </transition>
         <div v-if="honorTip" class="honor-name-tip" :class="{below:honorTip.below}" role="tooltip" :style="{left:honorTip.x+'px',top:honorTip.y+'px'}">{{honorTip.text}}</div>
@@ -284,7 +260,7 @@
 
     <transition name="fade">
       <div v-if="panel" class="modal-shade" @click.self="closePanel" @keydown.esc="closePanel">
-        <section class="modal" :class="{'rules-modal':panel==='rules','mark-modal':panel==='mark','round-modal':panel==='practice'||panel==='replay','invite-modal':panel==='invite','best-modal':panel==='best','guess-panel':panel==='replay'&&extras.seeGuesses}" role="dialog" aria-modal="true" :aria-label="panelTitle" @keydown="ruleKey">
+        <section class="modal" :class="{'rules-modal':panel==='rules','mark-modal':panel==='mark','round-modal':panel==='practice'||panel==='replay','invite-modal':panel==='invite','guess-panel':panel==='replay'&&extras.seeGuesses}" role="dialog" aria-modal="true" :aria-label="panelTitle" @keydown="ruleKey">
           <button class="icon-button modal-close" @click="closePanel" aria-label="关闭">×</button>
           <template v-if="panel==='create'||panel==='join'">
             <h2>{{panel==='create'?'创建房间':'加入房间'}}</h2>
@@ -359,21 +335,6 @@
               <p v-if="extras.loopback" class="fine loopback">本机地址仅能在这台设备上打开。</p>
             </template>
             <p v-else class="no-seats">暂无空位</p>
-          </template>
-          <template v-else-if="panel==='best'&&summaryEntry">
-            <h2>最佳五张</h2>
-            <div class="summary-tabs" role="group" aria-label="按硬币查看牌组">
-              <button v-for="(entry,i) in sortedFinalHands" :key="entry.playerId" :class="{active:summaryIndex===i}"
-                      :aria-pressed="summaryIndex===i" :aria-label="'查看 '+entry.playerId+' 的最大牌组'" @click="summaryIndex=i">
-                <img :src="coinImage(entry.coin)" :alt="'硬币 '+entry.coin">
-              </button>
-            </div>
-            <div aria-live="polite" aria-atomic="true">
-              <div class="best-owner"><span :title="summaryEntry.playerId">{{summaryEntry.playerId}}</span><b>{{summaryEntry.hand.categoryName}}</b></div>
-              <div class="five-cards">
-                <playing-card v-for="card in summaryEntry.hand.cards" :key="cardText(card)" :card="card" :highlight="cardHighlight(summaryEntry.hand,card)"></playing-card>
-              </div>
-            </div>
           </template>
           <template v-else-if="panel==='replay'">
             <header class="round-header">
@@ -564,6 +525,6 @@
 <script src="/vendor/qrcode.js?v=1.4.4"></script>
 <script src="/round-tools.js?v=20261216-2"></script>
 <script src="/round-panels.js?v=20261216-2"></script>
-<script src="/game-client.js?v=20261218-seat-audio2"></script>
+<script src="/game-client.js?v=20261223-clean-style"></script>
 </body>
 </html>

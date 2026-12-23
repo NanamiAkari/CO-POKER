@@ -79,14 +79,15 @@ test('selected cards use glow styles and two-pair groups have separate colours',
   assert.match(css, /@keyframes hand-card-glow/);
 });
 
-test('comparison highlights share the slow breathing light, with steady colour for reduced motion', () => {
+test('restored card glows use soft drop shadows and disable motion for reduced-motion preferences', () => {
   const css = fs.readFileSync(path.join(__dirname, '../public/hand-highlights.css'), 'utf8');
   const settlement = fs.readFileSync(path.join(__dirname, '../public/settlement.css'), 'utf8');
-  assert.match(css,/\.decisive.+::before/);
-  assert.match(css,/animation: hand-card-glow 4\.4s ease-in-out/);
-  assert.match(css,/prefers-reduced-motion: reduce[\s\S]*animation: none/);
-  assert.match(css,/\.less-motion .*::before.*animation: none/);
-  assert.match(settlement,/\.hand-comparison\.correct .*--correct-glow/);
-  assert.match(settlement,/\.hand-comparison\.incorrect .*--incorrect-glow/);
-  assert.doesNotMatch(settlement,/content:\s*attr\(data-rank\)|\.decisive\s*\{[^}]*outline:/);
+  assert.match(css, /\.playing-card\.hand-highlight\{--glow-color:#f4cb61;filter:drop-shadow/);
+  assert.match(css, /\.playing-card\.decisive,\.playing-card\.guess-match,\.guess-card \.playing-card\{filter:drop-shadow/);
+  assert.match(css, /prefers-reduced-motion:reduce[\s\S]*animation:none/);
+  assert.match(css, /\.less-motion \.playing-card\.hand-highlight\{animation:none\}/);
+  assert.doesNotMatch(css, /--correct-glow|--incorrect-glow/);
+  assert.match(settlement, /\.detail-symbol\{[^}]*Georgia,serif/);
+  assert.match(settlement, /\.pair-relation b\s*\{[^}]*Georgia,\s*serif/);
+  assert.doesNotMatch(settlement, /content:\s*attr\(data-rank\)|\.decisive\s*\{[^}]*outline:/);
 });
