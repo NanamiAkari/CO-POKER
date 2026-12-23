@@ -6,6 +6,14 @@
   'use strict';
 
   const stages = ['发牌', '翻牌', '转牌', '河牌', '揭示', '结算'];
+  const stageCaptions = [
+    '发牌 · 第 1 轮选币',
+    '翻牌 · 第 2 轮选币',
+    '转牌 · 第 3 轮选币',
+    '河牌 · 最终选币',
+    '揭示 · 全桌亮牌',
+    '结算'
+  ];
   const boardCounts = [0, 3, 4, 5, 5, 5];
   function boardAt(board, stage) {
     return Array.from({length:5}, (_, i) => i < boardCounts[stage] ? board[i] : null);
@@ -73,6 +81,30 @@
     return model;
   }
 
+  function simulateRoundCoins(playerCount, actions, step) {
+    const owners = new Map();
+    const limit = Math.max(0, Math.min(step, actions.length));
+    for (let i = 0; i < limit; i++) {
+      const action = actions[i];
+      if (!action) continue;
+      if (action.type === 'RETURN') {
+        if (owners.get(action.coin) === action.player) owners.delete(action.coin);
+      } else if (action.type === 'MOVE') {
+        for (const [coin, owner] of [...owners.entries()]) {
+          if (owner === action.toPlayer && coin !== action.coin) owners.delete(coin);
+        }
+        owners.set(action.coin, action.toPlayer);
+      }
+    }
+    const byPlayer = new Map();
+    for (const [coin, owner] of owners.entries()) byPlayer.set(owner, coin);
+    const publicCoins = [];
+    for (let coin = 1; coin <= playerCount; coin++) {
+      if (!owners.has(coin)) publicCoins.push(coin);
+    }
+    return { byPlayer, publicCoins };
+  }
+
   function replayStage(hand, stage, viewer, spectator) {
     if (!hand) return null;
     const reveal = stage >= 4;
@@ -83,11 +115,66 @@
         id:entry.playerId,
         cards:faceUp ? entry.holeCards : entry.holeCards.map(() => null),
         coin:reveal ? entry.coin : history[stage] ?? null,
+        history:reveal ? history.slice(0, 4) : history.slice(0, stage),
         best:reveal ? entry.hand : null
       };
     });
     if (reveal) players.sort((a,b) => b.coin - a.coin);
     return {board:boardAt(hand.communityCards,stage), players};
+  }
+
+  // First-person table view for in-table replay: keeps the viewer at the
+  // bottom seat and teammates in their original table seats across all stages.
+  function replayTableView(hand, stage, viewer, spectator, moveStep = null) {
+    if (!hand) return null;
+    const clampedStage = Math.max(0, Math.min(stage, stages.length - 1));
+    const reveal = clampedStage >= 4;
+    const byId = new Map((hand.finalHands || []).map(entry => [entry.playerId, entry]));
+    const seatOrder = (hand.players?.length ? hand.players.map(p => p.id) : [...byId.keys()]).filter(id => byId.has(id));
+    const roundActions = clampedStage < 4 && Array.isArray(hand.roundActions?.[clampedStage]) ? hand.roundActions[clampedStage] : [];
+    const stepped = clampedStage < 4 && moveStep !== null && roundActions.length > 0
+      ? simulateRoundCoins(seatOrder.length, roundActions, moveStep)
+      : null;
+    const players = seatOrder.map(id => {
+      const entry = byId.get(id);
+      const history = hand.players?.find(p => p.id === id)?.coinHistory || [];
+      const isSelf = !spectator && viewer === id;
+      const faceUp = reveal || spectator || isSelf;
+      const coin = stepped ? (stepped.byPlayer.get(id) ?? null) : (reveal ? entry.coin : (history[clampedStage] ?? null));
+      return {
+        id,
+        cards: faceUp ? entry.holeCards : entry.holeCards.map(() => null),
+        coin,
+        history: reveal ? history.slice(0, 4) : history.slice(0, clampedStage),
+        best: reveal || (clampedStage === 3 && (isSelf || spectator)) ? entry.hand : null
+      };
+    });
+    const self = spectator ? null : (players.find(p => p.id === viewer) || null);
+    const opponents = self ? players.filter(p => p.id !== self.id) : players;
+    const sortedFinalHands = [...(hand.finalHands || [])].sort((a, b) => b.coin - a.coin);
+    const comparisons = (hand.result?.comparisons || []).map((item, index) => ({
+      ...item, index, completed: true, active: false
+    }));
+    return {
+      stage: clampedStage,
+      stageLabel: stages[clampedStage],
+      stageCaption: stageCaptions[clampedStage],
+      board: boardAt(hand.communityCards || [], clampedStage),
+      self,
+      opponents,
+      players,
+      publicCoins: stepped ? stepped.publicCoins : [],
+      hasRoundMoves: roundActions.length > 0,
+      moveCount: roundActions.length,
+      compactSeats: opponents.length > 4,
+      denseSettlement: sortedFinalHands.length > 5,
+      sortedFinalHands,
+      comparisons,
+      seriesLength: hand.handOptions?.seriesLength || 3,
+      successCount: hand.successCount || 0,
+      failureCount: hand.failureCount || 0,
+      success: Boolean(hand.result?.success)
+    };
   }
 
   function guessesFor(hand, viewer, markFor) {
@@ -134,5 +221,5 @@
     return {roundId:hand.roundId, rows, totals};
   }
 
-  return { stages, invitation, readInvitation, qrImage, practice, replayStage, recordGuesses, alignCards, counts };
+  return { stages, invitation, readInvitation, qrImage, practice, replayStage, replayTableView, recordGuesses, alignCards, counts };
 });

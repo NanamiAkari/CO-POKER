@@ -86,11 +86,18 @@
       try {
         audio.src = src;
         audio.preload = 'auto';
-        audio.loop = false;
+        audio.loop = true;
         audio.muted = false;
         audio.volume = 0;
         if (typeof audio.addEventListener === 'function') {
-          audio.addEventListener('ended', () => { wanted = false; cancelFade(); });
+          audio.addEventListener('ended', () => {
+            if (!wanted || !enabled()) { wanted = false; cancelFade(); return; }
+            try {
+              audio.currentTime = 0;
+              const result = audio.play();
+              if (result && typeof result.catch === 'function') result.catch(() => { wanted = false; cancelFade(); });
+            } catch (_) { wanted = false; cancelFade(); }
+          });
           audio.addEventListener('error', () => { wanted = false; cancelFade(); });
         }
       } catch (_) { /* A broken element must only silence the music. */ }
@@ -229,12 +236,12 @@
       if (audio.paused) {
         cancelFade();
         wanted = false;
-        try { audio.muted = false; } catch (_) { /* ignore */ }
+        try { audio.currentTime = 0; audio.muted = false; } catch (_) { /* ignore */ }
         return;
       }
       wanted = false;
       const node = audio;
-      fadeTo(0, fadeOutMs, () => { try { node.pause(); } catch (_) { /* ignore */ } });
+      fadeTo(0, fadeOutMs, () => { try { node.pause(); node.currentTime = 0; } catch (_) { /* ignore */ } });
     }
 
     function reset() {

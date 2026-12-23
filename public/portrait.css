@@ -123,3 +123,24 @@
 .portrait .settlement-toggle { height: 48px; font-size: 15px; }
 .portrait.table-review .self-zone { bottom: 174px; }
 .portrait.table-review .hint-text { bottom: 240px; }
+
+/* Portrait in-table replay puts stage tabs in a full-width strip below the topbar. */
+.portrait .replay-topbar { gap: 5px; }
+.portrait .replay-topbar .room-action { height: 50px; min-height: 50px; padding: 0 10px; font-size: 14px; }
+.portrait .replay-stage-tabs {
+  position: absolute; left: 0; right: 0; top: 62px; z-index: 20;
+  display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px;
+  padding: 4px; border-radius: 14px;
+}
+.portrait .replay-stage-tabs button { min-height: 36px; padding: 0 2px; font-size: 14px; letter-spacing: 0; }
+.portrait.replay-scene .opponents { top: 128px; height: 214px; }
+.portrait.replay-scene .opponents .seat { height: 112px; }
+.portrait.replay-scene .settlement-order { top: 126px; }
+.portrait.replay-scene .summary-center { top: 262px; height: 486px; }
+.portrait.replay-scene .comparison-detail { top: 262px; height: 486px; }
+.portrait.replay-scene .settlement-tools { top: 764px; }
+.portrait .replay-stage-cue { top: 576px; left: 20px; right: 20px; gap: 12px; }
+.portrait .replay-stage-label { font-size: 16px; }
+.portrait .replay-round-btn { min-height: 44px; padding: 0 18px; font-size: 15px; }
+.portrait .replay-seat-hand { top: 64px; left: 36%; font-size: 11px; padding: 1px 7px; }
+.portrait .replay-coin-hidden { width: 44px; height: 44px; font-size: 15px; }

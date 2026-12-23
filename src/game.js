@@ -65,6 +65,7 @@ class GameRoom {
     this.failureCount = 0;
     this.lastResult = null;
     this.lastHand = null;
+    this.roundActions = [[], [], [], []];
     this.comparisonSkipVotes.clear();
     this.comparisonSkip = false;
     this.closed = false;
@@ -95,6 +96,7 @@ class GameRoom {
     this.phase = PHASES.ROUND_1_COINS;
     this.roundId += 1;
     this.lastResult = null;
+    this.roundActions = [[], [], [], []];
     this.comparisonSkipVotes.clear();
     this.comparisonSkip = false;
     this.rematchConfirmed.clear();
@@ -132,13 +134,16 @@ class GameRoom {
   }
 
   moveCoin(coin, toPlayer, fromPlayer = null) {
-    if (![PHASES.ROUND_1_COINS, PHASES.ROUND_2_COINS, PHASES.ROUND_3_COINS, PHASES.ROUND_4_COINS].includes(this.phase)) throw new Error('Coin selection is closed');
+    const roundIdx = [PHASES.ROUND_1_COINS, PHASES.ROUND_2_COINS, PHASES.ROUND_3_COINS, PHASES.ROUND_4_COINS].indexOf(this.phase);
+    if (roundIdx < 0) throw new Error('Coin selection is closed');
     const target = this.players.find(player => player.id === toPlayer);
     if (!target) throw new Error('Unknown target player');
     if (!Number.isInteger(coin) || coin < 1 || coin > this.players.length) throw new Error('Invalid coin');
     if (fromPlayer && this.coinTable.owners.get(coin) !== fromPlayer) throw new Error('Invalid source player');
     if (target.currentCoin !== null && !this.coinTable.owners.has(coin)) throw new Error('Player already owns a coin');
+    const source = this.coinTable.owners.get(coin) ?? null;
     this.coinTable.move(coin, toPlayer, fromPlayer);
+    this.roundActions[roundIdx].push({ type: 'MOVE', coin, toPlayer, fromPlayer: source });
     this.record('COIN_MOVED', { coin, toPlayer, fromPlayer });
     this.players.forEach(player => { player.currentCoin = null; });
     for (const [number, owner] of this.coinTable.owners) {
@@ -148,9 +153,11 @@ class GameRoom {
   }
 
   returnCoin(coin, player) {
-    if (![PHASES.ROUND_1_COINS, PHASES.ROUND_2_COINS, PHASES.ROUND_3_COINS, PHASES.ROUND_4_COINS].includes(this.phase)) throw new Error('Coin selection is closed');
+    const roundIdx = [PHASES.ROUND_1_COINS, PHASES.ROUND_2_COINS, PHASES.ROUND_3_COINS, PHASES.ROUND_4_COINS].indexOf(this.phase);
+    if (roundIdx < 0) throw new Error('Coin selection is closed');
     if (!this.coinTable) throw new Error('Coin table is not initialized');
     this.coinTable.returnCoin(coin, player);
+    this.roundActions[roundIdx].push({ type: 'RETURN', coin, player });
     const target = this.players.find(item => item.id === player);
     target.currentCoin = null;
     this.record('COIN_RETURNED', { coin, player });
@@ -240,6 +247,7 @@ class GameRoom {
       roundId: this.roundId, handOptions: this.handOptions,
       successCount: this.successCount, failureCount: this.failureCount,
       communityCards: this.communityCards.slice(), result: this.lastResult,
+      roundActions: this.roundActions.map(actions => actions.map(action => ({ ...action }))),
       players: this.players.map(p => ({ id: p.id, coinHistory: p.coinHistory.slice() })),
       finalHands: this.players.map(p => ({
         playerId: p.id, coin: p.currentCoin, holeCards: p.holeCards.slice(), hand: p.finalHand
@@ -298,11 +306,15 @@ class GameRoom {
 
   getLastHand(viewerId) {
     if (!this.lastHand) return null;
-    const { players, ...hand } = this.lastHand;
+    const { players, roundActions, ...hand } = this.lastHand;
     const visibility = hand.handOptions.historyVisibility;
-    return { ...hand, players: players.map(({ id, coinHistory }) => ({
-      id, coinHistory: visibility === 'all' || (visibility === 'self' && id === viewerId) ? coinHistory.slice() : []
-    })) };
+    return {
+      ...hand,
+      roundActions: visibility === 'all' ? (roundActions || []).map(actions => actions.map(action => ({ ...action }))) : [],
+      players: players.map(({ id, coinHistory }) => ({
+        id, coinHistory: visibility === 'all' || (visibility === 'self' && id === viewerId) ? coinHistory.slice() : []
+      }))
+    };
   }
 
   getPlayerView(playerId) {

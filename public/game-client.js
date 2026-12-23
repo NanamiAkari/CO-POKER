@@ -12,7 +12,7 @@
     const n = Number(value);
     return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : fallback;
   };
-  const freshState = () => ({phase:'WAITING',roundId:0,lastHandId:0,handOptions:null,offlinePlayers:[],players:[],spectators:[],communityCards:[],ownHoleCards:[],coinHistory:[],finalHands:[],result:null,hostId:null,maxPlayers:8,options:{handCardCount:2,handUsageRule:'any',historyVisibility:'all',includeJokers:false,seriesLength:3},successCount:0,failureCount:0,rematchConfirmed:[],comparisonSkip:false,comparisonSkipVotes:[],seriesHistory:[],lifetimeStats:[],bots:[]});
+  const freshState = () => ({phase:'WAITING',roundId:0,lastHandId:0,handOptions:null,offlinePlayers:[],players:[],spectators:[],communityCards:[],ownHoleCards:[],coinHistory:[],finalHands:[],roundActions:[],result:null,hostId:null,maxPlayers:8,options:{handCardCount:2,handUsageRule:'any',historyVisibility:'all',includeJokers:false,seriesLength:3},successCount:0,failureCount:0,rematchConfirmed:[],comparisonSkip:false,comparisonSkipVotes:[],seriesHistory:[],lifetimeStats:[],bots:[]});
   const saved = (() => { try { return JSON.parse(localStorage.getItem('poker.preferences.v2') || '{}'); } catch { return {}; } })();
   const app = createApp({setup() {
     const inRoom=ref(false), panel=ref(null), ruleStep=ref(0), roomId=ref(''), playerId=ref(''), role=ref('PLAYER');
@@ -143,9 +143,8 @@
       if(!prefs.sound||!cue||!cuePlayers[cue])return false;
       for(const [name,player] of Object.entries(cuePlayers))if(name!==cue)player.stop();
       const player=cuePlayers[cue];
-      // Every deciding hand restarts its cue from the beginning, even when the
-      // same track is still running from the previous hand.
-      player.reset();
+      // Keep playing seamlessly if the next hand still matches the active track.
+      if(player.playing)return true;
       return player.play();
     }
     const canAddBot=computed(()=>isHost.value&&state.phase==='WAITING'&&state.players.length<maxPlayers.value&&!pending.value&&!busy.value);
@@ -167,6 +166,8 @@
     });
     const extras=window.RoundPanels.create({
       Vue,state,role,playerId,roomId,marks,panel,openPanel,closePanel,tone,notify,browser:window,
+      reducedMotion:()=>prefs.reducedMotion,
+      onBeforeReplayMove,
       sendRead(request){
         if(!socket||socket.readyState!==WebSocket.OPEN)return false;
         socket.send(JSON.stringify(request));
@@ -313,7 +314,7 @@
       return presentation.value==='table'?finalHandFor(id)?.holeCards?.[index]||null:null;
     }
     const historyLabel=computed(()=>({all:'历史公开',self:'历史仅自己可见',none:'隐藏历史'})[currentRules.value?.historyVisibility]);
-    const panelTitle=computed(()=>({practice:'新手练习',invite:'邀请入座',replay:'牌局复盘',create:'创建房间',join:'加入房间',rules:'玩法手册',settings:'游戏设置','room-settings':'房间设置',mark:'标记玩家',leave:'离开牌桌'})[panel.value]);
+    const panelTitle=computed(()=>({practice:'新手练习',invite:'邀请入座',guesses:'我的猜牌',create:'创建房间',join:'加入房间',rules:'玩法手册',settings:'游戏设置','room-settings':'房间设置',mark:'标记玩家',leave:'离开牌桌'})[panel.value]);
     const heroCards=[{rank:13,suit:'c'},{rank:14,suit:'h'},{rank:12,suit:'s'}];
     const rulePages=[
       {title:'游戏目标',topic:'目标',intro:'这是一款 2–8 人的合作游戏。每位玩家根据自己的手牌和公共牌，判断自己的牌力在全桌的排名。',items:[
@@ -519,7 +520,7 @@
       command('UPDATE_ROOM_OPTIONS',{options:{...roomSettings,seriesLength:roomSettings.seriesLength}});
       panel.value=null;
     }
-    function closePanel(){if(pending.value&&!inRoom.value)return;if(panel.value==='mark')marks.closeMark();panel.value=null;nextTick(()=>focusBeforePanel?.focus?.());}
+    function closePanel(){if(pending.value&&!inRoom.value)return;if(panel.value==='mark')marks.closeMark();if(panel.value==='guesses')extras.seeGuesses=false;panel.value=null;nextTick(()=>focusBeforePanel?.focus?.());}
     function goRulePage(index){
       ruleStep.value=Math.max(0,Math.min(rulePages.length-1,index));
       nextTick(()=>{const body=document.querySelector('.rule-body');if(body)body.scrollTop=0;});
@@ -530,7 +531,7 @@
         event.preventDefault();goRulePage(ruleStep.value+(['ArrowLeft','ArrowUp','PageUp'].includes(event.key)?-1:1));
       }
     }
-    function trapFocus(event){if(event.key==='Escape'){closeSeatActions();chat.closeChat();if(inspectedComparison.value){event.preventDefault();closeComparisonDetail();return;}}if(!panel.value||event.key!=='Tab')return;const elements=[...document.querySelectorAll('.modal button:not(:disabled),.modal input,.modal select,.modal textarea,.modal [tabindex="0"]')];const first=elements[0],last=elements.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}}
+    function trapFocus(event){if(event.key==='Escape'){closeSeatActions();chat.closeChat();if(inspectedComparison.value){event.preventDefault();closeComparisonDetail();return;}if(extras.replaying&&!panel.value){event.preventDefault();if(extras.inspectedComparison)extras.closeComparisonDetail();else extras.closeReplay();return;}}if(extras.replaying&&!panel.value&&!chat.chatOpen.value&&(event.key==='ArrowLeft'||event.key==='ArrowRight')){event.preventDefault();extras.selectStage(extras.stage+(event.key==='ArrowLeft'?-1:1));return;}if(!panel.value||event.key!=='Tab')return;const elements=[...document.querySelectorAll('.modal button:not(:disabled),.modal input,.modal select,.modal textarea,.modal [tabindex="0"]')];const first=elements[0],last=elements.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}}
     function resize(){
       const w=window.innerWidth, h=window.innerHeight;
       portrait.value=w<h;
@@ -736,7 +737,7 @@
         if(serial!==socketSerial)return;
         connected.value=false;unlock();
         if(seat){
-          resetMatchPointCues();stopPresentation();closeComparisonDetail();closeSeatActions();panel.value=null;
+          resetMatchPointCues();stopPresentation();closeComparisonDetail();closeSeatActions();extras.closeReplay();panel.value=null;
           retrySeat();return;
         }
         if(inRoom.value)resetRoom('连接断开，请重新入座');
@@ -754,6 +755,25 @@
     function stealCoin(coin,id){if(canAct.value&&!coinLocked(coin))command('MOVE_COIN',{coin,fromPlayerId:id});}
     function requestComparisonSkip(){if(canSkipComparison.value)command('SKIP_COMPARISON');}
     function captureCoins(){const map=new Map();document.querySelectorAll('[data-live-coin]').forEach(el=>map.set(Number(el.dataset.liveCoin),el.getBoundingClientRect()));return map;}
+    function captureReplayCoins(){const map=new Map();document.querySelectorAll('[data-replay-coin]').forEach(el=>map.set(Number(el.dataset.replayCoin),el.getBoundingClientRect()));return map;}
+    function onBeforeReplayMove(){
+      if(prefs.reducedMotion)return null;
+      const before=captureReplayCoins(),epoch=generation;
+      return async()=>{
+        await nextTick();
+        if(!live(epoch)||prefs.reducedMotion||!extras.replaying)return;
+        const animations=[];
+        for(const el of document.querySelectorAll('[data-replay-coin]')){
+          const coin=Number(el.dataset.replayCoin),from=before.get(coin),to=el.getBoundingClientRect();
+          if(!from||!to.width||!from.width||Math.hypot(from.x-to.x,from.y-to.y)<5)continue;
+          const chip=document.createElement('img');chip.className='coin-flight';chip.src=Art.coinImage(coin);chip.alt='';chip.style.cssText=`left:${from.x}px;top:${from.y}px;width:${from.width}px;height:${from.height}px`;
+          document.body.appendChild(chip);activeFlights.add(chip);el.classList.add('flight-hidden');
+          const dx=to.x-from.x,dy=to.y-from.y,s=to.width/from.width;
+          animations.push(chip.animate([{transform:'translate(0,0) scale(1)'},{transform:`translate(${dx*.48}px,${dy*.48-28}px) scale(1.06)`,offset:.5},{transform:`translate(${dx}px,${dy}px) scale(${s})`}],{duration:360,easing:'cubic-bezier(.2,.65,.3,1)',fill:'forwards'}).finished.catch(()=>{}).then(()=>{chip.remove();activeFlights.delete(chip);el.classList.remove('flight-hidden');el.classList.add('land');setTimeout(()=>el.classList.remove('land'),380);}));
+        }
+        await Promise.all(animations);
+      };
+    }
     function findCoinElement(coin){for(const el of document.querySelectorAll('[data-live-coin]'))if(Number(el.dataset.liveCoin)===coin)return el;return null;}
     function flyCoin(coin,from,to,element,epoch){
       if(!live(epoch)||prefs.reducedMotion||!from||!element||!to||!to.width||!from.width)return Promise.resolve();
@@ -823,7 +843,8 @@
       }
       const newHand=next.phase==='ROUND_1_COINS'&&oldPhase!==next.phase;
       const incoming=liveSkipState?.key===resultKey(next)?{...next,comparisonSkip:liveSkipState.completed,comparisonSkipVotes:[...liveSkipState.votes]}:next;
-      if(newHand&&['invite','replay'].includes(panel.value))closePanel();
+      if(newHand){extras.closeReplay();if(['invite','guesses'].includes(panel.value))closePanel();}
+      if(next.result&&!state.result&&extras.replaying)extras.closeReplay();
       Object.assign(state,incoming);applyLiveSkip();
       if(newHand)marksLocked.value=false;
       extras.sync(next,false);
@@ -860,8 +881,6 @@
       if(state.phase==='GAME_OVER')seriesTableMode.value='series';
       summaryIndex.value=Math.max(0,sortedFinalHands.value.findIndex(entry=>entry.playerId===playerId.value));
       presentation.value='summary';tone(state.result?.success?'win':'card');
-      // Never carry a song or a rejected autoplay request into the summary.
-      stopMatchPointCues();
     }
     async function playReveal(epoch){
       completedComparisonCount.value=0;closeComparisonDetail();

@@ -19,8 +19,8 @@
   <link rel="stylesheet" href="/tomato-interactions.css?v=20261218-compact-actions">
   <link rel="stylesheet" href="/seat-actions.css?v=20261218-seat-audio2">
   <link rel="stylesheet" href="/player-marks.css?v=20261112-visual-marks">
-  <link rel="stylesheet" href="/portrait.css?v=20261223-clean-style">
-  <link rel="stylesheet" href="/round-panels.css?v=20261223-clean-style">
+  <link rel="stylesheet" href="/portrait.css?v=20261223-table-replay">
+  <link rel="stylesheet" href="/round-panels.css?v=20261223-table-replay">
 </head>
 <body>
 <div id="boot-status" class="boot"><i>♣</i><span>加载中…</span></div>
@@ -57,10 +57,18 @@
     </main>
 
     <main v-else class="game-viewport">
-      <div class="game-canvas" :class="{portrait,'settlement-scene':isResult,'table-review':isResult&&presentation==='table'}" :style="{'--game-scale':scale}" data-testid="game-canvas">
+      <div class="game-canvas" :class="{portrait,'replay-scene':extras.replaying,'settlement-scene':extras.replaying?extras.stage===5:isResult,'table-review':!extras.replaying&&isResult&&presentation==='table'}" :style="{'--game-scale':scale}" data-testid="game-canvas">
         <header class="table-topbar">
           <div class="brand"><span class="brand-mark">♣</span><span>CO-POKER</span></div>
-          <div class="room-actions">
+          <div v-if="extras.replaying" class="replay-topbar" role="region" aria-label="牌局复盘">
+            <button type="button" class="room-action replay-play-btn" :disabled="!extras.hand" @click="extras.togglePlay" :aria-label="extras.playing?'暂停重播':'重播整局'">{{extras.playing?'❚❚ 暂停':'▶ 重播'}}</button>
+            <nav class="replay-stage-tabs" aria-label="复盘阶段">
+              <button v-for="(label,i) in extras.stages" :key="label" type="button" :aria-pressed="extras.stage===i" :disabled="!extras.hand" @click="extras.selectStage(i)">{{label}}</button>
+            </nav>
+            <button v-if="role==='PLAYER'&&extras.hand" type="button" class="room-action guess-tab" @click="extras.openGuesses">我的猜牌<small v-if="extras.rows.length">{{extras.rows.length}}</small></button>
+            <button type="button" class="room-action replay-exit" @click="extras.closeReplay" aria-label="退出复盘">退出复盘</button>
+          </div>
+          <div v-else class="room-actions">
             <button class="room-tag" @click="copyRoom" aria-label="复制房间号" title="复制房间号"><span class="connection-dot" :class="{online:connected}"></span><small>ROOM</small>{{roomId}}</button>
             <button v-if="state.phase==='WAITING'||extras.openWatch" class="room-action" @click="extras.invite" aria-label="邀请入座">邀请</button>
             <button v-if="!isResult&&state.lastHandId" class="room-action" @click="extras.replay" aria-label="上局复盘">上局复盘</button>
@@ -73,6 +81,108 @@
           </div>
         </header>
         <div class="table-rim"><div class="table-felt"><span class="felt-emblem">♣</span></div></div>
+        <template v-if="extras.replaying">
+          <div v-if="!extras.tableView" class="phase-breath" role="status">读取上一局…</div>
+          <template v-else>
+            <div class="opponents" :class="{compact:extras.tableView.compactSeats}">
+              <article v-for="(player,i) in extras.tableView.opponents" :key="player.id" class="seat" :data-player="player.id">
+                <span class="seat-name"><span class="avatar">{{i%2?'♦':'♣'}}</span>{{player.id}}</span>
+                <div class="seat-cards" :class="{'spectator-reveal':role==='SPECTATOR'||extras.stage>=4}">
+                  <playing-card v-for="(card,ci) in player.cards" :key="ci" :card="card"></playing-card>
+                </div>
+                <div class="seat-coin">
+                  <span v-if="player.coin" class="coin-button replay-coin-static" :data-replay-coin="player.coin"><img :src="coinImage(player.coin)" :alt="`硬币 ${player.coin}`"></span>
+                  <span v-else-if="extras.stage<4&&!extras.tableView.publicCoins.length" class="replay-coin-hidden" title="历史硬币已隐藏">—</span>
+                </div>
+                <div v-if="player.history.length" class="history-coins" style="margin:7px auto"><img v-for="(coin,j) in player.history" :key="j" :src="coinImage(coin)" :alt="`第${j+1}轮 硬币${coin}`"></div>
+                <button v-if="extras.stage===4&&player.best" type="button" class="replay-seat-hand" :aria-label="`${player.id} 最佳五张：${player.best.categoryName}`">
+                  <span>{{player.best.categoryName}}</span>
+                  <span class="hint-text replay-seat-tip"><strong>{{player.id}} · {{player.best.categoryName}}</strong><span class="hint-cards"><playing-card v-for="card in player.best.cards" :key="cardText(card)" :card="card" :highlight="cardHighlight(player.best,card)"></playing-card></span></span>
+                </button>
+              </article>
+            </div>
+            <section v-if="extras.stage===5" class="settlement-order" :class="{dense:extras.tableView.denseSettlement}" :style="{'--order-columns':extras.tableView.sortedFinalHands.map(()=>'minmax(0,1fr)').join(' var(--order-gap,36px) ')}" aria-label="最终选币顺序，从大号硬币到一号硬币">
+              <div class="order-heading"><span>最终选币顺序</span><span>牌力应由弱到强 <i aria-hidden="true">→</i></span></div>
+              <div class="order-line">
+                <ol class="order-players">
+                  <li v-for="(entry,i) in extras.tableView.sortedFinalHands" :key="entry.playerId" :data-player="entry.playerId" :style="{gridColumn:2*i+1}">
+                    <img :src="coinImage(entry.coin)" :alt="`硬币 ${entry.coin}`"><span class="order-player-name" :title="entry.playerId">{{entry.playerId}}<small v-if="entry.playerId===playerId">我</small></span>
+                  </li>
+                </ol>
+                <nav class="comparison-trail" aria-label="相邻比较记录">
+                  <button v-for="step in extras.tableView.comparisons" :key="step.index" type="button" class="comparison-marker complete" :style="{gridColumn:2*step.index+2}" :class="{failed:!step.passed,inspected:extras.inspectedComparison?.index===step.index}" :aria-label="`硬币${step.higherCoin}与${step.lowerCoin}：${step.passed?'通过，查看详情':'失败，查看详情'}`" :aria-expanded="extras.inspectedComparison?.index===step.index" @mouseenter="extras.hoverComparison(step.index)" @mouseleave="extras.leaveComparisonDetail" @focus="extras.comparisonFocus=step.index" @blur="extras.comparisonFocus=null" @click="extras.toggleComparisonDetail(step.index)">
+                    <span class="marker-verdict" aria-hidden="true">{{step.passed?'✓':'×'}}</span>
+                  </button>
+                </nav>
+              </div>
+            </section>
+            <div class="deck" aria-hidden="true"><img :src="cardBack" alt=""></div>
+            <div class="board" aria-label="当时的公共牌"><playing-card v-for="(card,i) in extras.tableView.board" :key="i" :card="card"></playing-card></div>
+            <nav class="phase-track" aria-label="复盘进度"><span v-for="(phase,i) in phases" :key="phase" class="phase-dot" :class="{active:Math.min(extras.stage,4)===i,done:Math.min(extras.stage,4)>i}" :title="phase"></span></nav>
+            <div v-if="extras.stage<5&&extras.tableView.publicCoins.length" class="coin-tray" :class="{compact:extras.tableView.players.length>5}" aria-label="公共硬币区">
+              <span v-for="coin in extras.tableView.publicCoins" :key="coin" class="coin-button replay-coin-static" :data-replay-coin="coin"><img :src="coinImage(coin)" :alt="`硬币 ${coin}`"></span>
+            </div>
+            <div v-else-if="extras.stage<5" class="replay-stage-cue">
+              <span class="replay-stage-label">{{extras.tableView.stageCaption}}</span>
+              <button v-if="extras.tableView.hasRoundMoves&&!extras.playing" type="button" class="replay-round-btn" @click="extras.replayRound">↻ 重播本轮选币</button>
+            </div>
+            <div v-if="extras.tableView.self" class="self-zone">
+              <div class="self-hand" :data-player="extras.tableView.self.id">
+                <playing-card v-for="(card,i) in extras.tableView.self.cards" :key="i" :card="card"></playing-card>
+                <span class="self-name">{{extras.tableView.self.id}}</span>
+                <button v-if="extras.tableView.self.best" type="button" class="hint" aria-label="查看当前最大牌型">!<span class="hint-text"><strong>{{extras.tableView.self.best.categoryName}}</strong><span class="hint-cards"><playing-card v-for="card in extras.tableView.self.best.cards" :key="cardText(card)" :card="card" :highlight="cardHighlight(extras.tableView.self.best,card)"></playing-card></span></span></button>
+              </div>
+              <div class="own-tray">
+                <div class="own-coin-slot">
+                  <span v-if="extras.tableView.self.coin" class="coin-button replay-coin-static" :data-replay-coin="extras.tableView.self.coin"><img :src="coinImage(extras.tableView.self.coin)" :alt="`硬币 ${extras.tableView.self.coin}`"></span>
+                  <span v-else class="coin-outline" aria-hidden="true"></span>
+                </div>
+                <div class="history-coins"><img v-for="(coin,i) in extras.tableView.self.history" :key="i" :src="coinImage(coin)" :alt="`第${i+1}轮 硬币${coin}`"></div>
+              </div>
+            </div>
+            <div v-else class="spectating">◉ 观战席 · 复盘</div>
+            <div v-if="extras.tableView.seriesLength>(portrait?7:15)" class="score-pips score-numbers" :aria-label="`当时比分：成功${extras.tableView.successCount}/${extras.tableView.seriesLength}次，失败${extras.tableView.failureCount}/${extras.tableView.seriesLength}次`">
+              <div class="score-row win">✦ {{extras.tableView.successCount}} / {{extras.tableView.seriesLength}}</div>
+              <div class="score-row loss">× {{extras.tableView.failureCount}} / {{extras.tableView.seriesLength}}</div>
+            </div>
+            <div v-else class="score-pips" :class="{compact:extras.tableView.seriesLength>5}" :aria-label="`当时比分：成功${extras.tableView.successCount}/${extras.tableView.seriesLength}次，失败${extras.tableView.failureCount}/${extras.tableView.seriesLength}次`">
+              <div class="score-row win"><span v-for="n in extras.tableView.seriesLength" :key="'rw'+n" :class="{lit:n<=extras.tableView.successCount}">✦</span></div>
+              <div class="score-row loss"><span v-for="n in extras.tableView.seriesLength" :key="'rl'+n" :class="{lit:n<=extras.tableView.failureCount}">×</span></div>
+            </div>
+            <section v-if="extras.stage===5" class="stage-center summary-center" aria-label="复盘结算">
+              <div class="summary-left">
+                <div class="result-seal">{{extras.tableView.success?'✦':'×'}}</div>
+                <h3>{{isResult?'本局':'上局'}}{{extras.tableView.success?'成功':'失败'}}</h3>
+                <p>成功 {{extras.tableView.successCount}} / {{extras.tableView.seriesLength}} · 失败 {{extras.tableView.failureCount}} / {{extras.tableView.seriesLength}}</p>
+                <div class="summary-actions"><button type="button" class="gold-button" @click="extras.closeReplay">退出复盘</button></div>
+              </div>
+              <div class="summary-right">
+                <div class="summary-tabs">
+                  <button v-for="(entry,i) in extras.tableView.sortedFinalHands" :key="entry.playerId" type="button" :class="{active:extras.summaryIndex===i}" :aria-label="`查看 ${entry.playerId} 的最大牌组`" @click="extras.summaryIndex=i"><img :src="coinImage(entry.coin)" alt=""></button>
+                </div>
+                <div v-if="extras.summaryEntry">
+                  <div class="summary-name">{{extras.summaryEntry.playerId}}</div>
+                  <div class="five-cards"><playing-card v-for="card in extras.summaryEntry.hand.cards" :key="cardText(card)" :card="card" :highlight="cardHighlight(extras.summaryEntry.hand,card)"></playing-card></div>
+                  <div class="hand-label">{{extras.summaryEntry.hand.categoryName}}</div>
+                </div>
+                <p class="record-help">悬停或点击上方比较标记，查看详细结果</p>
+              </div>
+            </section>
+            <nav v-if="extras.stage===5" class="settlement-tools" aria-label="复盘结算操作">
+              <button type="button" class="settlement-toggle" @click="extras.selectStage(4)">查看亮牌</button>
+              <button type="button" class="settlement-toggle" @click="extras.selectStage(0);extras.togglePlay()">重播整局</button>
+            </nav>
+            <transition name="fade">
+              <aside v-if="extras.inspectedComparison&&extras.comparisonDetail" id="replay-comparison-detail" class="comparison-detail" role="tooltip" aria-label="比较详情" @mouseenter="extras.keepComparisonDetail" @mouseleave="extras.leaveComparisonDetail" @keydown.esc.stop.prevent="extras.closeComparisonDetail">
+                <button type="button" class="detail-close" aria-label="关闭比较详情" @click="extras.closeComparisonDetail">×</button>
+                <div class="detail-heading"><span>硬币 {{extras.inspectedComparison.higherCoin}} → {{extras.inspectedComparison.lowerCoin}}</span><strong :class="{failed:!extras.inspectedComparison.passed}">{{extras.comparisonDetail.verdict}}</strong></div>
+                <div class="detail-hands"><article v-for="(entry,i) in [extras.comparisonDetail.left,extras.comparisonDetail.right]" :key="i" class="detail-hand"><div class="detail-player"><img :src="coinImage(entry.coin)" :alt="`硬币 ${entry.coin}`"><span>{{entry.playerId}}</span><strong>{{entry.hand.categoryName}}</strong></div><div class="five-cards"><playing-card v-for="card in entry.hand.cards" :key="cardText(card)" :card="card" :highlight="cardHighlight(entry.hand,card)"></playing-card></div></article><span class="detail-symbol" aria-hidden="true">{{extras.comparisonDetail.symbol}}</span></div>
+                <p class="detail-reason">{{extras.comparisonDetail.reason}}</p>
+              </aside>
+            </transition>
+          </template>
+        </template>
+        <template v-else>
         <div class="opponents" :class="{compact:compactSeats}">
           <article v-for="(player,i) in opponents" :key="player.id" class="seat" :data-player="player.id">
             <div class="seat-action-target" role="button" :tabindex="canOpenSeatActions?0:-1" :aria-disabled="!canOpenSeatActions" :aria-expanded="activeSeatAction===player.id" :aria-label="`打开 ${player.id} 的互动动作`" @click.stop="toggleSeatActions(player.id)" @keydown.enter.prevent.stop="toggleSeatActions(player.id)" @keydown.space.prevent.stop="toggleSeatActions(player.id)">
@@ -217,6 +327,7 @@
           </aside>
         </transition>
         <div v-if="honorTip" class="honor-name-tip" :class="{below:honorTip.below}" role="tooltip" :style="{left:honorTip.x+'px',top:honorTip.y+'px'}">{{honorTip.text}}</div>
+        </template>
       <aside class="room-chat" aria-label="房间聊天" @click.stop @keydown.esc.stop="closeChat">
         <button v-if="!chatOpen" class="chat-toggle" @click="toggleChat" aria-label="打开房间聊天" aria-expanded="false" aria-controls="room-chat-panel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-5 3v-3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M7 9h10M7 13h6"/></svg><span v-if="chatPreview" class="chat-preview" :class="{'watcher-preview':chatPreview.role==='SPECTATOR'&&chatSpectatorBubble?.id===chatPreview.id}">
             <small v-if="chatPreview.role==='SPECTATOR'" class="chat-bubble-author">{{chatPreview.playerId}} · 观战</small>
@@ -260,7 +371,7 @@
 
     <transition name="fade">
       <div v-if="panel" class="modal-shade" @click.self="closePanel" @keydown.esc="closePanel">
-        <section class="modal" :class="{'rules-modal':panel==='rules','mark-modal':panel==='mark','round-modal':panel==='practice'||panel==='replay','invite-modal':panel==='invite','guess-panel':panel==='replay'&&extras.seeGuesses}" role="dialog" aria-modal="true" :aria-label="panelTitle" @keydown="ruleKey">
+        <section class="modal" :class="{'rules-modal':panel==='rules','mark-modal':panel==='mark','round-modal':panel==='practice'||panel==='guesses','invite-modal':panel==='invite','guess-panel':panel==='guesses'}" role="dialog" aria-modal="true" :aria-label="panelTitle" @keydown="ruleKey">
           <button class="icon-button modal-close" @click="closePanel" aria-label="关闭">×</button>
           <template v-if="panel==='create'||panel==='join'">
             <h2>{{panel==='create'?'创建房间':'加入房间'}}</h2>
@@ -336,87 +447,40 @@
             </template>
             <p v-else class="no-seats">暂无空位</p>
           </template>
-          <template v-else-if="panel==='replay'">
+          <template v-else-if="panel==='guesses'">
             <header class="round-header">
-              <h2>{{isResult?'本局复盘':'上局复盘'}}</h2>
-              <button v-if="role==='PLAYER'&&extras.hand" class="guess-tab" :aria-pressed="extras.seeGuesses" @click="extras.seeGuesses=!extras.seeGuesses">
-                {{extras.seeGuesses?'返回复盘':'我的猜牌'}} <small v-if="!extras.seeGuesses&&extras.rows.length">{{extras.rows.length}}</small>
-              </button>
+              <h2>我的猜牌</h2>
             </header>
-            <p v-if="!extras.hand" role="status">读取上一局…</p>
-            <template v-else-if="extras.seeGuesses">
-              <div class="guess-stats">
-                <div v-for="metric in extras.stats" :key="metric.label">
-                  <b>{{metric.label}}</b>
-                  <strong>{{metric.hit}} / {{metric.count}}</strong>
-                  <small>本房间 {{metric.hits}} / {{metric.total}} · {{metric.rate}}</small>
+            <div class="guess-stats">
+              <div v-for="metric in extras.stats" :key="metric.label">
+                <b>{{metric.label}}</b>
+                <strong>{{metric.hit}} / {{metric.count}}</strong>
+                <small>本房间 {{metric.hits}} / {{metric.total}} · {{metric.rate}}</small>
+              </div>
+            </div>
+            <section v-if="extras.rows.length" class="guess-rows" aria-label="我的标记与实际手牌" tabindex="0">
+              <div class="guess-labels"><span>队友</span><span>我的猜牌</span><span>实际手牌</span></div>
+              <div class="guess-row" v-for="row in extras.rows" :key="row.id">
+                <strong :title="row.id">{{row.id}}</strong>
+                <div>
+                  <div v-if="row.cards.length" class="round-cards">
+                    <span v-for="item in row.cards" :key="cardText(item.card)" class="guess-card" :class="item.hit?'hit':'miss'">
+                      <playing-card :card="item.card"></playing-card><i>{{item.hit?'✓':'×'}}</i>
+                    </span>
+                  </div>
+                  <span v-if="row.category" :class="row.categoryHit?'hit':'miss'">{{row.category}} {{row.categoryHit?'✓':'×'}}</span>
+                </div>
+                <div>
+                  <div class="round-cards">
+                    <playing-card v-for="item in row.aligned" :key="cardText(item.card)" :card="item.card"
+                      :class="{'guess-match':item.hit}"></playing-card>
+                  </div>
+                  <span>{{row.actual.hand.categoryName}}</span>
                 </div>
               </div>
-              <section v-if="extras.rows.length" class="guess-rows" aria-label="我的标记与实际手牌" tabindex="0">
-                <div class="guess-labels"><span>队友</span><span>我的猜牌</span><span>实际手牌</span></div>
-                <div class="guess-row" v-for="row in extras.rows" :key="row.id">
-                  <strong :title="row.id">{{row.id}}</strong>
-                  <div>
-                    <div v-if="row.cards.length" class="round-cards">
-                      <span v-for="item in row.cards" :key="cardText(item.card)" class="guess-card" :class="item.hit?'hit':'miss'">
-                        <playing-card :card="item.card"></playing-card><i>{{item.hit?'✓':'×'}}</i>
-                      </span>
-                    </div>
-                    <span v-if="row.category" :class="row.categoryHit?'hit':'miss'">{{row.category}} {{row.categoryHit?'✓':'×'}}</span>
-                  </div>
-                  <div>
-                    <div class="round-cards">
-                      <playing-card v-for="item in row.aligned" :key="cardText(item.card)" :card="item.card"
-                        :class="{'guess-match':item.hit}"></playing-card>
-                    </div>
-                    <span>{{row.actual.hand.categoryName}}</span>
-                  </div>
-                </div>
-              </section>
-              <p v-else class="empty-guesses">这局没有标记。下次选币时点队友头像，再选「标记」。</p>
-              <p class="fine">仅自己可见 · 未猜的牌不计入次数</p>
-            </template>
-            <template v-else>
-              <nav class="replay-stages" aria-label="复盘阶段">
-                <button v-for="(label,i) in extras.stages" :key="label" :aria-pressed="extras.stage===i" @click="extras.selectStage(i)">{{label}}</button>
-              </nav>
-              <template v-if="extras.stage<5">
-                <div class="round-board" aria-label="当时的公共牌">
-                  <playing-card v-for="(card,i) in extras.snapshot.board" :key="i" :card="card"></playing-card>
-                </div>
-                <div class="replay-players" :key="extras.stage===4" :class="{shown:extras.stage===4}">
-                  <article v-for="player in extras.snapshot.players" :key="player.id" :class="{mine:player.id===playerId}">
-                    <strong :title="player.id">{{player.id}}</strong>
-                    <div class="round-cards">
-                      <playing-card v-for="(card,i) in player.cards" :key="i" :card="card"></playing-card>
-                    </div>
-                    <img v-if="player.coin" class="replay-coin" :src="coinImage(player.coin)" :alt="'硬币 '+player.coin">
-                    <span v-else class="hidden-coin" role="img" aria-label="历史硬币已隐藏" title="历史硬币已隐藏">—</span>
-                    <div v-if="player.best" class="replay-best">
-                      <span>{{player.best.categoryName}}</span>
-                      <div class="round-cards">
-                        <playing-card v-for="card in player.best.cards" :key="cardText(card)" :card="card" :highlight="cardHighlight(player.best,card)"></playing-card>
-                      </div>
-                    </div>
-                  </article>
-                </div>
-              </template>
-              <template v-else>
-                <div v-if="extras.comparison" class="round-outcome" role="status" :class="extras.comparison.passed?'hit':'miss'">
-                  {{extras.comparison.tie?'✓ 本组平局':extras.comparison.passed?'✓ 本组正确':'× 本组排反'}}
-                </div>
-                <hand-comparison :detail="extras.comparison"></hand-comparison>
-                <nav v-if="extras.hand.result.comparisons.length>1" class="replay-pairs" aria-label="相邻比较">
-                  <button v-for="(record,i) in extras.hand.result.comparisons" :key="i" :class="record.passed?'hit':'miss'" :aria-label="'硬币 '+record.higherCoin+' 与 '+record.lowerCoin+(record.comparison===0?'，平局':record.passed?'，正确':'，排反')" :aria-pressed="extras.pair===i" @click="extras.pair=i">
-                    <img :src="coinImage(record.higherCoin)" alt="">{{record.passed?'✓':'×'}}<img :src="coinImage(record.lowerCoin)" alt="">
-                  </button>
-                </nav>
-                <footer class="replay-score">
-                  <span>{{isResult?'本局':'上局'}}{{extras.hand.result.success?'成功':'失败'}}</span>
-                  <span>{{extras.hand.successCount}} 胜 · {{extras.hand.failureCount}} 负</span>
-                </footer>
-              </template>
-            </template>
+            </section>
+            <p v-else class="empty-guesses">这局没有标记。下次选币时点队友头像，再选「标记」。</p>
+            <p class="fine">仅自己可见 · 未猜的牌不计入次数</p>
           </template>
           <template v-else-if="panel==='settings'">
             <h2>游戏设置</h2>
@@ -521,10 +585,10 @@
 <script src="/tomato-sound.js?v=20261218-seat-audio2"></script>
 <script src="/tomato-interactions.js?v=20261218-compact-actions"></script>
 <script src="/player-marks.js?v=20261112-icon-v4"></script>
-<script src="/match-point-music.js?v=20261218-seat-audio2"></script>
+<script src="/match-point-music.js?v=20261223-loop-continue"></script>
 <script src="/vendor/qrcode.js?v=1.4.4"></script>
-<script src="/round-tools.js?v=20261216-2"></script>
-<script src="/round-panels.js?v=20261216-2"></script>
-<script src="/game-client.js?v=20261223-clean-style"></script>
+<script src="/round-tools.js?v=20261223-table-replay"></script>
+<script src="/round-panels.js?v=20261223-table-replay"></script>
+<script src="/game-client.js?v=20261223-loop-continue"></script>
 </body>
 </html>

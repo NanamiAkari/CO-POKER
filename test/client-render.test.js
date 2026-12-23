@@ -826,15 +826,18 @@ test('the three match-point cues follow the series score', async () => {
     v.state.successCount = 2;
     assert.equal(v.matchPointCue.value, 'tie', '2-2 in a first-to-three series is a tied match point');
     assert.equal(v.playMatchPointCue(), true);
-    assert.equal(v.playMatchPointCue(), true, 'a running cue restarts from the beginning');
+    assert.equal(v.playMatchPointCue(), true, 'an already-running matching cue continues without restarting');
     v.state.failureCount = 1;
     assert.equal(v.matchPointCue.value, 'win', 'one win from the series uses the win cue');
+    assert.equal(v.playMatchPointCue(), true);
+    v.state.failureCount = 2;
+    assert.equal(v.matchPointCue.value, 'tie', 'switching back after another cue starts from the beginning');
     assert.equal(v.playMatchPointCue(), true);
     v.state.successCount = 1;
     v.state.failureCount = 1;
     assert.equal(v.matchPointCue.value, null, 'the middle of a series has no cue');
   }, { setTimeout, clearTimeout }, { window: { MatchPointMusic: stub } });
-  assert.deepEqual(plays, ['lose', 'tie', 'tie', 'win']);
+  assert.deepEqual(plays, ['lose', 'tie', 'win', 'tie']);
   assert.ok(view);
 });
 
@@ -922,19 +925,19 @@ test('players and spectators can inspect every best hand right inside the summar
   }
 });
 
-test('a failed deal can contain correct, tied and inverted replay pairs without changing its score',async()=>{
-  for(const [i,label,style] of [[0,'× 本组排反','miss'],[1,'✓ 本组正确','hit'],[2,'✓ 本组平局','hit']]){
+test('in-table replay settlement lets players inspect correct, tied and failed pairs on the table without changing live scores',async()=>{
+  for(const [i,verdict] of [[0,'失败'],[1,'通过'],[2,'平局通过']]){
     const html=await renderScreen(v=>{
-      v.inRoom.value=true;v.presentation.value='summary';
+      v.inRoom.value=true;v.playerId.value='丙';v.presentation.value='summary';
       Object.assign(v.state,fivePlayerResult());
       v.extras.replay();v.extras.selectStage(5);
-      v.extras.pair=i;
+      v.extras.toggleComparisonDetail(i);
     });
-    const replay=html.split('aria-label="牌局复盘"')[1];
-    assert.match(replay,new RegExp('class="round-outcome '+style+'" role="status">'+label+'<'));
-    assert.match(replay,/class="replay-score"><span>本局失败<\/span><span>0 胜 · 1 负/);
-    assert.match(replay,/硬币 3 与 2，平局/);
-    assert.doesNotMatch(replay,/× 顺序排反/);
+    assert.match(html,/class="game-canvas replay-scene settlement-scene"/);
+    assert.match(html,/aria-label="复盘结算"/);
+    assert.match(html,/id="replay-comparison-detail"/);
+    assert.match(html,new RegExp('>'+verdict+'<'));
+    assert.match(html,/class="self-name">丙<\/span>/);
   }
 });
 
@@ -1039,7 +1042,7 @@ test('guess review keeps all marked teammates and both card columns in one focus
       v.presentation.value='summary';
       v.extras.sync(result,false);
       v.extras.replay();
-      v.extras.seeGuesses=true;
+      v.extras.openGuesses();
     });
     const list=html.match(/<section class="guess-rows"[^>]*tabindex="0"[^>]*>([\s\S]*?)<\/section>/)?.[1];
     assert.ok(list);
@@ -1050,22 +1053,24 @@ test('guess review keeps all marked teammates and both card columns in one focus
   }
 });
 
-test('eight-seat replay stage switching keeps live scores intact and only offers guesses to players',async()=>{
+test('eight-seat in-table replay uses each player perspective across all six stages and only offers guesses to players',async()=>{
   for (const stage of [0,1,2,3,4,5]) {
     const html=await renderScreen(v=>{
-      v.inRoom.value=true;v.playerId.value='甲';v.presentation.value='summary';
+      v.inRoom.value=true;v.playerId.value='丙';v.presentation.value='summary';
       Object.assign(v.state,playerResult(8));
       v.extras.replay();
       v.extras.selectStage(stage);
       assert.equal(v.presentation.value,'summary');
       assert.equal(v.state.failureCount,1);
     });
-    const replay = html.split('aria-label="牌局复盘"')[1];
-    assert.match(replay,/我的猜牌/);
-    assert.equal((replay.match(/class="replay-best"/g)||[]).length,stage===4?8:0);
+    assert.match(html,/class="game-canvas replay-scene/);
+    assert.match(html,/aria-label="牌局复盘"/);
+    assert.match(html,/我的猜牌/);
+    assert.match(html,/class="self-name">丙<\/span>/,'the viewer stays in their own bottom seat');
+    assert.equal((html.match(/class="replay-seat-hand"/g)||[]).length,stage===4?7:0);
     if(stage===5) {
-      assert.match(replay,/hand-comparison resolved incorrect/);
-      assert.match(replay,/相邻比较/);
+      assert.match(html,/aria-label="复盘结算"/);
+      assert.match(html,/aria-label="相邻比较记录"/);
     }
   }
   const watcher=await renderScreen(v=>{
@@ -1073,4 +1078,5 @@ test('eight-seat replay stage switching keeps live scores intact and only offers
     Object.assign(v.state,playerResult(8));v.extras.replay();
   });
   assert.doesNotMatch(watcher,/我的猜牌/);
+  assert.match(watcher,/观战席 · 复盘/);
 });

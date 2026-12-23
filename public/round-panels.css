@@ -3,6 +3,56 @@
 .menu-secondary .menu-tile { padding: 15px clamp(12px,1.4vw,20px); gap: 12px; white-space: nowrap; }
 .practice-tile img { width: 26px; height: 26px; }
 .room-actions { display: flex; align-items: center; gap: 8px; }
+.replay-topbar { display: flex; align-items: center; gap: 8px; }
+.replay-stage-tabs {
+  display: flex; align-items: center; gap: 3px; padding: 3px;
+  border: 1px solid var(--line); border-radius: 999px; background: #0b1b1785;
+}
+.replay-stage-tabs button {
+  min-height: 28px; padding: 0 11px; border: 1px solid transparent; border-radius: 999px;
+  background: transparent; color: #c7cbb9; font-size: 12px; letter-spacing: 1px;
+  transition: background .18s, border-color .18s, color .18s;
+}
+.replay-stage-tabs button:hover:not(:disabled) { color: #f0dfb7; background: #17372d99; }
+.replay-stage-tabs button[aria-pressed=true] {
+  background: #3c4f32; border-color: #d8bd7d; color: #f0dfb7; font-weight: 500;
+}
+.replay-play-btn { border-color: #d8bd7d88; color: #f0dfb7; }
+.replay-exit { color: #d8ccb3; }
+.replay-coin-static { cursor: default; pointer-events: none; }
+.replay-coin-hidden {
+  width: 40px; height: 40px; border-radius: 50%; border: 1px dashed #c3ac7845;
+  color: #8da293; font-size: 12px; display: grid; place-items: center;
+}
+.replay-stage-cue {
+  position: absolute; top: 478px; left: 260px; right: 260px; z-index: 6;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+}
+.replay-stage-label {
+  font: 13px 'Songti SC','SimSun',serif; letter-spacing: 4px; color: #dcc795;
+}
+.replay-round-btn {
+  min-height: 30px; padding: 0 14px; border: 1px solid #bda56670; border-radius: 999px;
+  background: #143228cc; color: #ead7a6; font-size: 12px; letter-spacing: 1px;
+  box-shadow: 0 3px 10px #0003; transition: background .18s, border-color .18s;
+}
+.replay-round-btn:hover { background: #264c3a; border-color: #d8bd7d; }
+.replay-seat-hand {
+  position: absolute; left: 50%; top: 96px; transform: translateX(-50%);
+  display: inline-flex; align-items: center; justify-content: center; white-space: nowrap;
+  padding: 2px 10px; border: 1px solid #d4b67299; border-radius: 999px;
+  background: #0d221cf0; color: #f0dfb7; font-size: 11px; letter-spacing: 1px; z-index: 8;
+  box-shadow: 0 3px 10px #0006; transition: background .18s, border-color .18s;
+}
+.replay-seat-hand:hover, .replay-seat-hand:focus-visible { border-color: #e6c67e; background: #1d4033; z-index: 45; }
+.replay-seat-hand .replay-seat-tip {
+  display: none; top: calc(100% + 8px); bottom: auto; left: 50%; transform: translateX(-50%); z-index: 50;
+}
+.replay-seat-hand:hover .replay-seat-tip, .replay-seat-hand:focus .replay-seat-tip, .replay-seat-hand:focus-visible .replay-seat-tip {
+  display: block;
+}
+.opponents.compact .replay-seat-hand { top: 72px; font-size: 10px; padding: 1px 7px; }
+.opponents.compact .replay-coin-hidden { width: 34px; height: 34px; }
 .room-action, .guess-tab, .round-modal .replay-stages button, .invite-tabs button, .replay-pairs button {
   background: #0b1b1770; color: #dcc492; border: 1px solid var(--line);
   padding: 0 14px; min-height: 36px; border-radius: 999px; font-size: 12px; letter-spacing: 1px;
@@ -76,30 +126,9 @@
 .lesson-coins { gap: 26px; }
 .lesson-table p { text-align: center; color: #ead7a6; margin: 18px 0 12px; font-size: 14px; }
 
-.replay-stages { grid-template-columns: repeat(6,minmax(0,1fr)); }
-.round-modal .replay-stages button { padding: 0; border-radius: 8px; }
-.replay-players { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
-.replay-players article { display: grid; grid-template-columns: minmax(0,1fr) auto 40px; align-items: center; gap: 12px;
-  background: #071b1555; border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; --card: 38px; }
-.replay-players article.mine { border-color: #d8b77588; color: #f0d9a6; }
-.replay-players strong, .guess-row strong { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.replay-players .round-cards { gap: 4px; }
-.replay-coin { width: 40px; }
-.hidden-coin { border-radius: 50%; border: 1px dashed var(--soft); height: 40px; color: var(--soft); display: grid; place-items: center; }
-.replay-best { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 4px; color: #d3bb83; font-size: 12px; }
-.replay-pairs { gap: 6px; flex-wrap: wrap; }
-.replay-pairs button { padding: 0 10px; display: flex; gap: 5px; align-items: center; font-size: 13px; }
-.replay-pairs img { width: 22px; }
-.replay-score {
-  display: flex; align-items: center; justify-content: center; gap: 14px;
-  border-top: 1px solid var(--line); margin-top: 20px; padding-top: 12px;
-  font-size: 12px; color: #b9c5b4; font-variant-numeric: tabular-nums;
-}
-.replay-score span + span { padding-left: 14px; border-left: 1px solid var(--line); }
-.replay-players { max-height: max(220px,calc(100dvh - 340px)); overflow-y: auto; scrollbar-width: thin; }
+.guess-row strong { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .guess-card.hit, .guess-match { --glow-color: #8acba7; }
 .guess-card.miss { --glow-color: #e8a48f; }
-.replay-pairs button[aria-pressed=true] { border-color: currentColor; background: #dce6c514; box-shadow: inset 0 0 0 1px currentColor; }
 @media (min-height: 480px) {
   .guess-panel { display: flex; flex-direction: column; }
   .guess-panel > :not(.guess-rows) { flex: none; }

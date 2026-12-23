@@ -186,7 +186,7 @@ test('clicking one coin locks only that coin and releases it on the server confi
   assert.deepEqual(c.errors,[]);
 });
 
-test('each deciding hand restarts the right cue and summaries do not play music', async () => {
+test('match-point music keeps playing across settlement, continues matching cues on the next hand, and restarts after stopping', async () => {
   const plays = [];
   const Music = require('../public/match-point-music');
   const players = {};
@@ -208,43 +208,63 @@ test('each deciding hand restarts the right cue and summaries do not play music'
   };
   const c = await client({ MatchPointMusic: stub });
   c.view.prefs.sound = true;
-  const base = settlement();
-  const lost = { ...base, successCount: 1, failureCount: 2, result: { ...base.result, success: false }, comparisonSkip: true, comparisonSkipVotes: ['A', 'B', 'C', 'D'] };
+  const base = { ...settlement(), options: { seriesLength: 4 } };
+  // 1-2 -> 1-3 reaches loss match point at settlement: stays quiet until next hand.
+  const lost = { ...base, roundId: 4, successCount: 1, failureCount: 3, result: { ...base.result, success: false }, comparisonSkip: true, comparisonSkipVotes: ['A', 'B', 'C', 'D'] };
   c.receive(lost); await flush();
   assert.equal(c.view.presentation.value, 'summary');
   assert.equal(c.view.matchPointCue.value, 'lose');
-  assert.deepEqual(plays, [], 'the settlement that reaches match point stays quiet');
-  const next = { ...lost, phase: 'ROUND_1_COINS', result: null, finalHands: [], comparisonSkip: false, comparisonSkipVotes: [], communityCards: [], players: lost.players.map(player => ({ ...player, currentCoin: null })) };
+  assert.deepEqual(plays, [], 'the settlement that first reaches match point stays quiet until the next hand');
+  const next = { ...lost, phase: 'ROUND_1_COINS', roundId: 5, result: null, finalHands: [], comparisonSkip: false, comparisonSkipVotes: [], communityCards: [], players: lost.players.map(player => ({ ...player, currentCoin: null })) };
   c.receive(next); await flush(); await c.advance(1700);
-  assert.deepEqual(plays, ['lose'], 'the loss-point hand starts its cue');
-  c.view.state.phase = 'ROUND_2_COINS';
-  c.receive(next); await flush(); await c.advance(1700);
-  assert.deepEqual(plays, ['lose', 'lose'], 'every later deciding hand restarts it from the beginning');
-  const tie = { ...base, phase: 'SETTLEMENT', successCount: 2, failureCount: 2, result: { ...base.result, success: true }, comparisonSkip: true, comparisonSkipVotes: ['A', 'B', 'C', 'D'] };
+  assert.deepEqual(plays, ['lose'], 'the loss-point hand starts its cue when dealt');
+  assert.equal(players.lose.playing, true);
+  // Hand ends 2-3 (still loss match point): settlement keeps the running cue playing.
+  const settledAgain = { ...base, roundId: 8, phase: 'SETTLEMENT', successCount: 2, failureCount: 3, result: { ...base.result, success: true }, comparisonSkip: true, comparisonSkipVotes: ['A', 'B', 'C', 'D'] };
+  c.receive(settledAgain); await flush();
+  assert.equal(c.view.presentation.value, 'summary');
+  assert.equal(players.lose.playing, true, 'settlement keeps the running track playing');
+  // Next hand at 2-3 still matches the loss cue: continues seamlessly without restarting.
+  c.receive({ ...next, roundId: 9, successCount: 2, failureCount: 3 }); await flush(); await c.advance(1700);
+  assert.deepEqual(plays, ['lose'], 'a consecutive hand matching the same cue continues seamlessly without restarting');
+  assert.equal(players.lose.playing, true);
+  // Hand ends 3-3 (tied match point): settlement still keeps the previous cue playing until next hand.
+  const tie = { ...base, roundId: 12, phase: 'SETTLEMENT', successCount: 3, failureCount: 3, result: { ...base.result, success: true }, comparisonSkip: true, comparisonSkipVotes: ['A', 'B', 'C', 'D'] };
   c.receive(tie); await flush();
   assert.equal(c.view.matchPointCue.value, 'tie');
-  assert.equal(players.lose.playing, false, 'a non-final summary stops the previous deciding hand');
-  assert.deepEqual(plays, ['lose', 'lose'], 'a win to 2-2 still does not start a cue at the summary');
-  c.view.state.phase = 'ROUND_2_COINS';
-  c.receive({ ...next, successCount: 2, failureCount: 2 }); await flush(); await c.advance(1700);
-  assert.deepEqual(plays.slice(-1), ['tie'], 'the tied deciding hand starts the tie cue when dealt');
+  assert.equal(players.lose.playing, true, 'settlement keeps the current cue playing until the next deal');
+  assert.deepEqual(plays, ['lose'], 'reaching 3-3 does not switch cues during settlement');
+  // Starting the next hand evaluates 3-3 and switches to the tie track from the beginning.
+  c.receive({ ...next, roundId: 13, successCount: 3, failureCount: 3 }); await flush(); await c.advance(1700);
+  assert.deepEqual(plays, ['lose', 'tie'], 'the tied deciding hand switches to the tie cue when dealt');
   assert.equal(players.win.playing, false);
   assert.equal(players.lose.playing, false);
+  assert.equal(players.tie.playing, true);
+  // GAME_OVER settlement keeps playing; rematch at 0-0 stops the cue; reaching 3-3 rounds later restarts from 0:00.
+  c.receive({ ...base, roundId: 16, phase: 'GAME_OVER', successCount: 4, failureCount: 3, comparisonSkip: true, comparisonSkipVotes: ['A', 'B', 'C', 'D'] }); await flush();
+  assert.equal(players.tie.playing, true, 'GAME_OVER settlement still keeps playing until rematch');
+  c.receive({ ...next, roundId: 17, successCount: 0, failureCount: 0 }); await flush(); await c.advance(1700);
+  assert.equal(players.tie.playing, false, 'a non-match-point next hand stops the cue');
+  c.view.state.phase = 'SETTLEMENT';
+  c.receive({ ...next, roundId: 21, successCount: 3, failureCount: 3 }); await flush(); await c.advance(1700);
+  assert.deepEqual(plays, ['lose', 'tie', 'tie'], 'playing the same track again after it stopped restarts from the beginning');
+  // Master mute cuts the current cue; unmuting during a deciding hand recovers it.
   c.view.prefs.sound = false; await flush();
   assert.equal(players.tie.playing, false, 'master mute cuts the current cue');
   c.view.prefs.sound = true; await flush();
   assert.equal(players.tie.playing, true, 'unmuting during a deciding hand recovers its cue');
-  const liveHand = { ...next, phase:'ROUND_2_COINS', successCount:2, failureCount:1, roundId:2 };
+  const liveHand = { ...next, phase:'ROUND_2_COINS', successCount:3, failureCount:1, roundId:22 };
   c.receive(liveHand, {type:'ROOM_RESUMED'}); await flush();
   assert.equal(players.tie.playing, false);
   assert.equal(players.win.playing, true, 'a resumed hand uses the current score');
   const count = plays.length;
   c.receive(liveHand); await flush();
   assert.equal(plays.length, count, 'normal snapshots do not restart the song');
-  c.receive({ ...tie, roundId:4 }, {type:'ROOM_RESUMED'}); await flush();
+  // Restoring a quiet settlement does not start a track on unmute.
+  c.view.prefs.sound = false; await flush();
+  c.receive({ ...tie, roundId:24 }, {type:'ROOM_RESUMED'}); await flush();
   assert.equal(c.view.presentation.value, 'summary');
   assert.equal(players.win.playing, false);
-  c.view.prefs.sound = false; await flush();
   c.view.prefs.sound = true; await flush();
   assert.equal(plays.length, count, 'unmuting a restored summary stays silent');
   assert.deepEqual(c.errors, []);
@@ -349,9 +369,10 @@ test('guess scoring is private, frozen at reveal, idempotent across resume and s
   assert.equal(v.extras.stats[1].count,1);
   assert.equal(v.markFor('B'),null);
   assert.deepEqual(c.sent.map(m=>m.type),['JOIN_ROOM']);
-  v.extras.replay();v.extras.seeGuesses=true;
+  v.extras.replay();v.extras.openGuesses();
   c.receive({...result,rematchConfirmed:['B']});await flush();
-  assert.equal(v.panel.value,'replay');
+  assert.equal(v.extras.replaying,true);
+  assert.equal(v.panel.value,'guesses');
   assert.equal(v.extras.stats[0].total,1);
   const restored=await client({sessionStorage});
   restored.receive(result,{type:'ROOM_RESUMED'});await flush();
@@ -360,8 +381,10 @@ test('guess scoring is private, frozen at reveal, idempotent across resume and s
   const next={...result,phase:'ROUND_1_COINS',roundId:5,result:null,finalHands:[],communityCards:[],comparisonSkip:false};
   c.receive(next);await flush();await c.advance(1600);
   assert.equal(v.panel.value,null);
+  assert.equal(v.extras.replaying,false);
   assert.equal(v.canOpenSeatActions.value,true);
   v.extras.replay();
+  assert.equal(v.extras.replaying,true);
   assert.deepEqual(c.sent.at(-1),{type:'GET_LAST_HAND',roomId:'ABC123'});
   assert.equal(v.pending.value,false);
   c.receive(undefined,{type:'LAST_HAND',roomId:'OTHER',hand:result});
@@ -370,11 +393,14 @@ test('guess scoring is private, frozen at reveal, idempotent across resume and s
   c.receive(undefined,{type:'LAST_HAND',roomId:'ABC123',hand:result});
   assert.equal(v.state.roundId,5);
   assert.equal(v.extras.rows.length,1);
+  assert.equal(v.extras.tableView.self.id,'A');
+  assert.equal(v.extras.tableView.opponents.length,3);
   assert.equal(v.extras.snapshot.board.filter(Boolean).length,0);
   v.extras.selectStage(4);
   assert.equal(v.extras.snapshot.players.length,4);
   c.receive({...result,roundId:8,lastHandId:8});await flush();
   assert.equal(v.panel.value,null);
+  assert.equal(v.extras.replaying,false);
   assert.equal(v.extras.rows.length,0);
   assert.equal(v.extras.stats[0].total,1);
   assert.equal(v.extras.stats[0].count,0);

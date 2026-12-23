@@ -178,6 +178,7 @@ function createServer({ port = 0, host = '127.0.0.1', manager = new RoomManager(
     };
     return { ...state(room, client), ...privateView,
       finalHands: reveal ? game.players.map(p => ({ playerId: p.id, coin: p.currentCoin, holeCards: p.holeCards, hand: p.finalHand })) : [],
+      roundActions: reveal && publicHistory ? (game.lastHand?.roundActions || []).map(actions => actions.map(action => ({ ...action }))) : [],
       result: game?.lastResult || null
     };
   };

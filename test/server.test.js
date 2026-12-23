@@ -583,6 +583,12 @@ for (const visibility of ['all','self','none']) {
         const allowed = visibility==='all'||(visibility==='self'&&p.id===id);
         assert.deepEqual(p.coinHistory,allowed ? Array(4).fill(p.id==='a'?1:2) : []);
       }
+      if (visibility === 'all') {
+        assert.equal(hand.roundActions.length, 4);
+        assert.ok(hand.roundActions.every(round => round.length === 2));
+      } else {
+        assert.deepEqual(hand.roundActions, []);
+      }
       assert.doesNotMatch(JSON.stringify(reply),/resumeToken|isBot|privateMark|guessBook/);
     }
     for(let i=0;i<4;i++) result = (await f.coinRound(r)).state;

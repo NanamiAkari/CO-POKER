@@ -47,12 +47,12 @@ test('matchPointCue separates tied, win-point and loss-point scores', () => {
   assert.equal(MatchPointMusic.matchPointCue({}), null);
 });
 
-test('play creates one local audio element and fades it up to the configured volume', () => {
+test('play creates one local audio element with single-track loop and fades it up to the configured volume', () => {
   const { audio, music } = setup({ volume: () => 0.8, gain: 0.5 });
   assert.equal(music.play(), true);
   assert.equal(audio.src, MatchPointMusic.DEFAULT_SRC);
   assert.equal(audio.preload, 'auto');
-  assert.equal(audio.loop, false);
+  assert.equal(audio.loop, true);
   assert.equal(audio.playCalls, 1);
   assert.equal(audio.volume, 0.4);
   assert.equal(music.playing, true);
@@ -73,27 +73,34 @@ test('unlock leaves an already playing cue untouched', () => {
   assert.equal(music.playing, true);
 });
 
-test('stop fades out and pauses, reset lets the next series play again', () => {
+test('stop fades out, pauses and rewinds to 0 so playing again later starts from the beginning', () => {
   const { audio, music } = setup();
   music.play();
+  audio.currentTime = 42;
   music.stop();
   assert.equal(audio.pauseCalls, 1);
   assert.equal(audio.volume, 0);
+  assert.equal(audio.currentTime, 0);
   assert.equal(music.playing, false);
   assert.equal(music.play(), true);
+  assert.equal(audio.currentTime, 0);
   assert.equal(audio.playCalls, 2);
   music.reset();
   assert.equal(audio.currentTime, 0);
   assert.equal(music.playing, false);
 });
 
-test('a finished or blocked track can return to idle cleanly', async () => {
+test('a track that reaches its end loops from the beginning while active, and blocked audio degrades cleanly', async () => {
   const { audio, music } = setup();
   music.play();
+  audio.currentTime = 180;
   audio.paused = true;
   audio.emit('ended');
+  assert.equal(audio.currentTime, 0);
+  assert.equal(audio.playCalls, 2);
+  assert.equal(music.playing, true);
+  audio.emit('error');
   assert.equal(music.playing, false);
-  assert.equal(music.play(), true);
 
   const blocked = MatchPointMusic.create({
     createAudio: () => { const node = fakeAudio(); node.play = () => { throw new Error('blocked'); }; return node; },

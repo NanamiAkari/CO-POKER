@@ -5,7 +5,7 @@
 })(typeof window === 'object' ? window : this, function (Tools, Details) {
   'use strict';
 
-  function create({ Vue, state, role, playerId, roomId, marks, openPanel, closePanel, panel, sendRead, tone, notify, browser }) {
+  function create({ Vue, state, role, playerId, roomId, marks, openPanel, closePanel, panel, sendRead, tone, notify, browser, onBeforeReplayMove, reducedMotion }) {
     const { ref, computed, reactive } = Vue;
     const practiceStep = ref(0), practiceCoin = ref(null);
     const lesson = computed(() => Tools.practice(practiceStep.value, practiceCoin.value));
@@ -39,39 +39,169 @@
       openPanel('invite');
     }
 
-    // A replay is independent of the table's presentation queue. Only ask
-    // for the previous deal if it is no longer on the settlement screen.
-    const last = ref(null), stage = ref(0), pair = ref(0), seeGuesses = ref(false);
+    // In-table replay is independent of the live table queue. It renders
+    // directly on the game table from the viewer's own first-person perspective.
+    const replaying = ref(false), last = ref(null), stage = ref(0), moveStep = ref(null), playing = ref(false);
+    const pair = ref(0), seeGuesses = ref(false), summaryIndex = ref(0);
+    const comparisonHover = ref(null), comparisonFocus = ref(null), comparisonPinned = ref(null);
     const hand = computed(() => state.result ? state : last.value);
     const snapshot = computed(() => Tools.replayStage(hand.value, stage.value, playerId.value, role.value === 'SPECTATOR'));
+    const tableView = computed(() => Tools.replayTableView(hand.value, stage.value, playerId.value, role.value === 'SPECTATOR', moveStep.value));
+    const summaryEntry = computed(() => tableView.value?.sortedFinalHands[summaryIndex.value] || tableView.value?.sortedFinalHands[0] || null);
     const comparison = computed(() => hand.value && Details.describe(hand.value.result.comparisons[pair.value], hand.value.finalHands));
-    let readTimer;
+    const inspectedComparison = computed(() => {
+      if (!replaying.value || stage.value !== 5 || !tableView.value) return null;
+      const index = comparisonHover.value ?? comparisonFocus.value ?? comparisonPinned.value;
+      return index === null ? null : tableView.value.comparisons.find(step => step.index === index) || null;
+    });
+    const comparisonDetail = computed(() => inspectedComparison.value && hand.value ? Details.describe(inspectedComparison.value, hand.value.finalHands) : null);
+
+    let readTimer, playToken = 0, playTimers = new Set(), detailCloseTimer;
+    function clearPlayTimers() {
+      for (const id of playTimers) clearTimeout(id);
+      playTimers.clear();
+    }
+    function waitPlay(ms) {
+      return new Promise(resolve => {
+        const id = setTimeout(() => { playTimers.delete(id); resolve(); }, ms);
+        playTimers.add(id);
+      });
+    }
+    function stopPlay() {
+      playToken++;
+      playing.value = false;
+      clearPlayTimers();
+    }
+    function closeComparisonDetail() {
+      clearTimeout(detailCloseTimer);
+      comparisonHover.value = null;
+      comparisonFocus.value = null;
+      comparisonPinned.value = null;
+    }
+    function hoverComparison(index) { clearTimeout(detailCloseTimer); comparisonHover.value = index; }
+    function keepComparisonDetail() { clearTimeout(detailCloseTimer); }
+    function leaveComparisonDetail() { clearTimeout(detailCloseTimer); detailCloseTimer = setTimeout(() => { comparisonHover.value = null; }, 350); }
+    function toggleComparisonDetail(index) {
+      if (comparisonPinned.value === index) { closeComparisonDetail(); return; }
+      comparisonPinned.value = index;
+    }
+    function syncSummaryOwner() {
+      const list = tableView.value?.sortedFinalHands || [];
+      summaryIndex.value = Math.max(0, list.findIndex(entry => entry.playerId === playerId.value));
+    }
     function replay() {
+      stopPlay();
+      closeComparisonDetail();
+      if (panel.value) closePanel();
+      replaying.value = true;
       stage.value = 0;
+      moveStep.value = null;
       seeGuesses.value = false;
       pair.value = 0;
-      openPanel('replay');
-      if (state.result || (last.value && last.value.roundId === state.lastHandId)) return;
+      if (state.result || (last.value && last.value.roundId === state.lastHandId)) {
+        syncSummaryOwner();
+        return;
+      }
       last.value = null;
       clearTimeout(readTimer);
       const fail = () => {
-        if (panel.value === 'replay' && !hand.value) {
-          closePanel();
+        if (replaying.value && !hand.value) {
+          replaying.value = false;
           notify('复盘暂时无法加载，请重试', true);
         }
       };
       if (!sendRead({type:'GET_LAST_HAND',roomId:roomId.value})) return fail();
       readTimer = setTimeout(fail, 5000);
     }
+    function closeReplay() {
+      stopPlay();
+      closeComparisonDetail();
+      clearTimeout(readTimer);
+      replaying.value = false;
+      moveStep.value = null;
+      seeGuesses.value = false;
+      if (panel.value === 'guesses') closePanel();
+    }
+    function openGuesses() {
+      stopPlay();
+      seeGuesses.value = true;
+      openPanel('guesses');
+    }
+    function closeGuesses() {
+      seeGuesses.value = false;
+      if (panel.value === 'guesses') closePanel();
+    }
     function acceptReplay(message) {
       if (message.roomId !== roomId.value || state.result || message.hand?.roundId !== state.lastHandId) return;
       clearTimeout(readTimer);
       last.value = message.hand;
+      syncSummaryOwner();
     }
     function selectStage(index) {
+      stopPlay();
+      closeComparisonDetail();
       seeGuesses.value = false;
       stage.value = Math.max(0, Math.min(index, Tools.stages.length - 1));
-      if (stage.value === 5) pair.value = Math.max(0, hand.value.result.comparisons.findIndex(item => !item.passed));
+      moveStep.value = null;
+      if (stage.value === 5) {
+        syncSummaryOwner();
+        pair.value = Math.max(0, (hand.value?.result?.comparisons || []).findIndex(item => !item.passed));
+      }
+    }
+    async function runRoundMoves(s, token) {
+      const actions = hand.value?.roundActions?.[s] || [];
+      if (!actions.length) return false;
+      const slow = reducedMotion?.();
+      moveStep.value = 0;
+      await waitPlay(slow ? 220 : 620);
+      if (token !== playToken || !replaying.value) return true;
+      const stepMs = slow ? 180 : Math.min(480, Math.max(240, Math.floor(2500 / actions.length)));
+      for (let step = 1; step <= actions.length; step++) {
+        if (token !== playToken || !replaying.value) return true;
+        const animate = onBeforeReplayMove ? onBeforeReplayMove() : null;
+        moveStep.value = step;
+        tone('coin');
+        if (animate) await animate();
+        await waitPlay(stepMs);
+      }
+      if (token === playToken && replaying.value) moveStep.value = null;
+      return true;
+    }
+    async function replayRound() {
+      if (!hand.value || stage.value >= 4) return;
+      if (!hand.value.roundActions?.[stage.value]?.length) return;
+      stopPlay();
+      const token = ++playToken;
+      playing.value = true;
+      await runRoundMoves(stage.value, token);
+      if (token === playToken) playing.value = false;
+    }
+    async function togglePlay() {
+      if (playing.value) { stopPlay(); return; }
+      if (!hand.value) return;
+      stopPlay();
+      closeComparisonDetail();
+      const token = ++playToken;
+      playing.value = true;
+      const slow = reducedMotion?.();
+      const startStage = stage.value >= 5 ? 0 : stage.value;
+      for (let s = startStage; s < Tools.stages.length; s++) {
+        if (token !== playToken || !replaying.value) return;
+        stage.value = s;
+        moveStep.value = null;
+        if (s > startStage && s <= 4) tone('card');
+        if (s < 4) {
+          const playedMoves = await runRoundMoves(s, token);
+          if (token !== playToken || !replaying.value) return;
+          await waitPlay(playedMoves ? (slow ? 400 : 850) : (slow ? 650 : 1500));
+        } else if (s === 4) {
+          await waitPlay(slow ? 750 : 1850);
+        } else {
+          syncSummaryOwner();
+          tone(hand.value.result?.success ? 'win' : 'card');
+        }
+      }
+      if (token === playToken) playing.value = false;
     }
 
     // No WebSocket payload contains private guesses or their scores. One
@@ -112,7 +242,12 @@
       marks.resetRoom();
     }
     function reset(keepSeat) {
+      stopPlay();
+      closeComparisonDetail();
       clearTimeout(readTimer);
+      replaying.value = false;
+      moveStep.value = null;
+      seeGuesses.value = false;
       last.value = null;
       book.value = null;
       if (!keepSeat) {
@@ -121,8 +256,12 @@
     }
     return reactive({ practiceStep, lesson, practice, choose,
       invite, invitationRole, inviteRole, inviteURL, qr, loopback, openSeats, openWatch,
-      replay, acceptReplay, hand, stage, stages:Tools.stages, selectStage, snapshot, comparison, pair,
-      seeGuesses, rows, stats, sync, reset });
+      replaying, replay, closeReplay, acceptReplay, hand, stage, stages:Tools.stages, selectStage,
+      moveStep, playing, togglePlay, stopPlay, replayRound,
+      snapshot, tableView, summaryIndex, summaryEntry, comparison, pair,
+      inspectedComparison, comparisonDetail, comparisonHover, comparisonFocus, comparisonPinned,
+      hoverComparison, keepComparisonDetail, leaveComparisonDetail, toggleComparisonDetail, closeComparisonDetail,
+      seeGuesses, openGuesses, closeGuesses, rows, stats, sync, reset });
   }
 
   return {create};

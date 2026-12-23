@@ -92,3 +92,40 @@ test('guess matches line up with the corresponding cards without changing the or
   assert.deepEqual(aligned,[{card:ace,hit:true},{card:five,hit:false},{card:black,hit:false}]);
   assert.deepEqual(actual,[five,black,ace]);
 });
+
+test('in-table replay view puts each player in their own first-person seat and simulates coin moves',()=>{
+  const withMoves = {
+    ...hand,
+    roundActions: [
+      [
+        {type:'MOVE',coin:1,toPlayer:'B',fromPlayer:null},
+        {type:'MOVE',coin:2,toPlayer:'A',fromPlayer:null},
+        {type:'MOVE',coin:1,toPlayer:'A',fromPlayer:'B'},
+        {type:'MOVE',coin:2,toPlayer:'B',fromPlayer:null}
+      ],
+      [], [], []
+    ]
+  };
+  for (const viewer of ['A','B']) {
+    const preflop = Tools.replayTableView(withMoves,0,viewer,false);
+    assert.equal(preflop.self.id,viewer);
+    assert.deepEqual(preflop.opponents.map(p=>p.id),[viewer==='A'?'B':'A']);
+    assert.ok(preflop.self.cards.every(Boolean),'viewer always sees own hole cards');
+    assert.ok(preflop.opponents[0].cards.every(c=>c===null),'opponents stay face-down before reveal');
+    assert.equal(preflop.hasRoundMoves,true);
+    const start = Tools.replayTableView(withMoves,0,viewer,false,0);
+    assert.deepEqual(start.publicCoins,[1,2]);
+    assert.equal(start.self.coin,null);
+    const mid = Tools.replayTableView(withMoves,0,viewer,false,3);
+    assert.deepEqual(mid.publicCoins,[2]);
+    assert.equal(mid.players.find(p=>p.id==='A').coin,1);
+    assert.equal(mid.players.find(p=>p.id==='B').coin,null);
+    const reveal = Tools.replayTableView(withMoves,4,viewer,false);
+    assert.ok(reveal.opponents[0].cards.every(Boolean),'reveal flips opponents face-up');
+    assert.ok(reveal.opponents[0].best);
+  }
+  const watcher = Tools.replayTableView(withMoves,0,'reader',true);
+  assert.equal(watcher.self,null);
+  assert.equal(watcher.opponents.length,2);
+  assert.ok(watcher.opponents.every(p=>p.cards.every(Boolean)));
+});
